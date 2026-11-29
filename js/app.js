@@ -1,43 +1,68 @@
-import { load, getState, subscribe, mutate, me, member, project, createWorkspace, replaceState, resetAll, setStatus, log, STATUSES } from './store.js';
-import { esc, icon, logo, avatar, toast, closeModal, confirmBox, today, diffDays, relDue } from './util.js';
+import * as S from './store.js';
+import { getState, me, project, taskById, canWrite } from './store.js';
+import { esc, icon, logo, avatar, toast, closeModal, confirmBox, openModal, today, diffDays, relDue } from './util.js';
 import * as V from './views.js';
-import { openTask, openProject, openMember, openPalette } from './modals.js';
+import { openTask, openProject, openMember, openInvite, openPalette } from './modals.js';
 
 const $app = document.getElementById('app');
-let sidebarOpen = false, bellOpen = false;
+let sidebarOpen = false, bellOpen = false, wsOpen = false;
+let authMode = 'login', authInfo = '', lastKey = '';
 
 const NAV = [
   ['dashboard', 'Dashboard', 'home'], ['board', 'Tablero', 'board'], ['list', 'Lista', 'list'],
   ['calendar', 'Calendario', 'calendar'], ['projects', 'Proyectos', 'folder'], ['team', 'Equipo', 'team'], ['settings', 'Ajustes', 'settings'],
 ];
-
-function route() {
+const route = () => {
   const [, name = 'dashboard', arg = ''] = location.hash.split('/');
   return { name: NAV.some((n) => n[0] === name) ? name : 'dashboard', arg };
-}
+};
 
-// ---------- Auth / onboarding ----------
+// ================= Pantallas de acceso =================
+const heroHtml = () => `<div class="auth-hero"><div class="brand">${logo(36)}<span>Cadence</span></div>
+  <h2>El ritmo de tu equipo,<br>en un solo lugar.</h2>
+  <ul>${['Tableros kanban con arrastrar y soltar', 'Dashboards con métricas en vivo', 'Equipos en tiempo real', 'Calendario, proyectos y mucho más'].map((t, i) => `<li style="--i:${i}">${icon('check', 16)}${t}</li>`).join('')}</ul></div>`;
+
 function authScreen() {
-  const s = getState();
-  const hero = `<div class="auth-hero"><div class="brand">${logo(36)}<span>Cadence</span></div>
-    <h2>El ritmo de tu equipo,<br>en un solo lugar.</h2>
-    <ul>${['Tableros kanban con arrastrar y soltar', 'Dashboards con métricas en vivo', 'Calendario, equipos y proyectos', 'Paleta de comandos con Ctrl+K'].map((t) => `<li>${icon('check', 16)}${t}</li>`).join('')}</ul></div>`;
-  if (s.members.length) {
-    return `<div class="auth">${hero}<div class="auth-card"><h1>Bienvenido de vuelta</h1><p class="muted">Elegí tu perfil para entrar a <b>${esc(s.workspace)}</b>.</p>
-      <div class="user-pick">${s.members.map((m) => `<button data-action="login" data-id="${m.id}">${avatar(m, 36)}<span><b>${esc(m.name)}</b><small>${esc(m.role)} · ${esc(m.email)}</small></span></button>`).join('')}</div></div></div>`;
+  const invited = !!sessionStorage.getItem('cadence.join');
+  const tabs = `<div class="tabs"><button class="${authMode === 'login' ? 'on' : ''}" data-action="auth-mode" data-mode="login">Iniciar sesión</button><button class="${authMode === 'signup' ? 'on' : ''}" data-action="auth-mode" data-mode="signup">Crear cuenta</button></div>`;
+  let form;
+  if (authMode === 'forgot') {
+    form = `<form data-form="forgot" class="auth-form"><h1>Recuperar contraseña</h1><p class="muted">Te enviaremos un enlace para elegir una nueva.</p>
+      <label>Email<input name="email" type="email" required autocomplete="email" placeholder="vos@empresa.com"></label>
+      <p class="form-msg" data-msg></p><button class="btn primary lg" type="submit">Enviar enlace</button>
+      <button type="button" class="btn ghost" data-action="auth-mode" data-mode="login">← Volver</button></form>`;
+  } else {
+    const su = authMode === 'signup';
+    form = `${tabs}<form data-form="${authMode}" class="auth-form"><h1>${su ? 'Creá tu cuenta' : 'Bienvenido de vuelta'}</h1>
+      <p class="muted">${invited ? 'Te invitaron a un equipo. ' : ''}${su ? 'Gratis y en menos de un minuto.' : 'Ingresá para continuar.'}</p>
+      ${su ? '<label>Tu nombre<input name="name" required autocomplete="name" placeholder="Ana García" maxlength="60"></label>' : ''}
+      <label>Email<input name="email" type="email" required autocomplete="email" placeholder="vos@empresa.com"></label>
+      <label>Contraseña<input name="password" type="password" required minlength="6" autocomplete="${su ? 'new-password' : 'current-password'}" placeholder="Mínimo 6 caracteres"></label>
+      <p class="form-msg ${authInfo ? 'ok' : ''}" data-msg>${esc(authInfo)}</p>
+      <button class="btn primary lg" type="submit">${su ? 'Crear cuenta' : 'Entrar'}</button>
+      ${su ? '' : '<button type="button" class="btn ghost" data-action="auth-mode" data-mode="forgot">¿Olvidaste tu contraseña?</button>'}</form>`;
   }
-  return `<div class="auth">${hero}<form class="auth-card" data-form="signup"><h1>Creá tu espacio</h1><p class="muted">Gratis y sin tarjeta. Tus datos quedan en este navegador.</p>
-    <label>Tu nombre<input name="name" required autocomplete="name" placeholder="Ana García"></label>
-    <label>Email de trabajo<input name="email" type="email" required autocomplete="email" placeholder="ana@empresa.com"></label>
-    <label>Nombre del equipo<input name="workspace" required placeholder="Acme Studio"></label>
-    <label class="chk"><input type="checkbox" name="demo" checked><span>Cargar proyectos y tareas de ejemplo</span></label>
-    <button class="btn primary lg" type="submit">Comenzar</button></form></div>`;
+  return `<div class="auth">${heroHtml()}<div class="auth-card">${form}</div></div>`;
 }
 
-// ---------- Shell ----------
+const recoveryScreen = () => `<div class="auth">${heroHtml()}<form class="auth-card auth-form" data-form="recovery"><h1>Nueva contraseña</h1><p class="muted">Elegí una contraseña nueva para tu cuenta.</p>
+  <label>Contraseña<input name="password" type="password" required minlength="6" autocomplete="new-password"></label><p class="form-msg" data-msg></p><button class="btn primary lg" type="submit">Guardar y entrar</button></form></div>`;
+
+function nowsScreen() {
+  const u = getState().user;
+  return `<div class="auth">${heroHtml()}<div class="auth-card"><div class="auth-form"><h1>¡Hola${u?.user_metadata?.name ? ', ' + esc(u.user_metadata.name.split(' ')[0]) : ''}!</h1><p class="muted">Para empezar, creá el espacio de tu equipo o unite a uno existente.</p>
+    <form data-form="newws" class="stack-form"><label>Nombre de tu equipo<input name="name" required maxlength="80" placeholder="Acme Studio"></label><p class="form-msg" data-msg></p><button class="btn primary lg" type="submit">Crear equipo</button></form>
+    <div class="or"><span>o</span></div>
+    <form data-form="joinws" class="stack-form"><label>Tengo un código de invitación<input name="code" required placeholder="a1b2c3d4e5"></label><p class="form-msg" data-msg></p><button class="btn lg" type="submit">Unirme</button></form>
+    <button class="btn ghost" data-action="logout">Cerrar sesión</button></div></div></div>`;
+}
+
+const splash = () => `<div class="splash">${logo(52)}<div class="splash-bar"><i></i></div></div>`;
+
+// ================= Shell =================
 function notifications() {
   const u = me();
-  return getState().tasks.filter((t) => t.status !== 'done' && t.due && diffDays(t.due) <= 1 && (t.assignee === u.id)).sort((a, b) => (a.due < b.due ? -1 : 1));
+  return getState().tasks.filter((t) => t.status !== 'done' && t.due && diffDays(t.due) <= 1 && t.assignee === u.id).sort((a, b) => (a.due < b.due ? -1 : 1));
 }
 
 function shell(main) {
@@ -45,14 +70,16 @@ function shell(main) {
   const open = s.tasks.filter((t) => t.status !== 'done').length;
   const notes = notifications();
   const dark = document.documentElement.dataset.theme === 'dark';
+  const wsMenu = wsOpen ? `<div class="pop ws-pop"><div class="pop-h">Tus equipos</div>${s.workspaces.map((w) => `<button data-action="switch-ws" data-id="${w.id}" class="${w.id === s.wsId ? 'cur' : ''}"><span class="ws-dot">${esc(w.name[0].toUpperCase())}</span><span class="grow ellipsis">${esc(w.name)}</span>${w.id === s.wsId ? icon('check', 14) : ''}</button>`).join('')}
+    <div class="pop-sep"></div><button data-action="new-ws">${icon('plus', 16)} Crear otro equipo</button><button data-action="join-ws">${icon('team', 16)} Unirme con código</button></div>` : '';
   return `<div class="shell ${sidebarOpen ? 'nav-open' : ''}">
     <aside class="sidebar">
-      <div class="brand">${logo(30)}<div><span>Cadence</span><small>${esc(s.workspace)}</small></div></div>
-      <nav>${NAV.slice(0, 6).map(([id, l, ic]) => `<a href="#/${id}" class="${r.name === id ? 'on' : ''}">${icon(ic)}<span>${l}</span>${id === 'list' ? `<em>${open}</em>` : ''}</a>`).join('')}</nav>
-      <div class="side-sec"><span>Proyectos</span><button class="icon-btn" data-action="new-project" aria-label="Nuevo proyecto">${icon('plus', 14)}</button></div>
-      <nav class="proj-nav">${s.projects.map((p) => `<a href="#/board/${p.id}" class="${r.name === 'board' && r.arg === p.id ? 'on' : ''}"><i class="dot" style="background:${p.color}"></i><span>${esc(p.name)}</span></a>`).join('')}</nav>
+      <div class="ws-switch"><button class="ws-btn" data-action="ws-menu">${logo(30)}<div class="grow"><span>${esc(s.workspace)}</span><small>${esc(S.roleName(s.myRole))}</small></div>${icon('chevR', 14)}</button>${wsMenu}</div>
+      <nav>${NAV.slice(0, 6).map(([id, l, ic]) => `<a href="#/${id}" class="${r.name === id ? 'on' : ''}">${icon(ic)}<span>${l}</span>${id === 'list' && open ? `<em>${open}</em>` : ''}</a>`).join('')}</nav>
+      <div class="side-sec"><span>Proyectos</span>${canWrite() ? `<button class="icon-btn" data-action="new-project" aria-label="Nuevo proyecto">${icon('plus', 14)}</button>` : ''}</div>
+      <nav class="proj-nav">${s.projects.map((p) => `<a href="#/board/${p.id}" class="${r.name === 'board' && r.arg === p.id ? 'on' : ''}"><i class="dot" style="background:${p.color}"></i><span>${esc(p.name)}</span></a>`).join('') || '<span class="muted sm side-empty">Sin proyectos todavía</span>'}</nav>
       <div class="side-foot"><a href="#/settings" class="${r.name === 'settings' ? 'on' : ''}">${icon('settings')}<span>Ajustes</span></a>
-        <div class="me">${avatar(u, 34)}<div class="grow"><b>${esc(u.name)}</b><small>${esc(u.role)}</small></div><button class="icon-btn" data-action="logout" aria-label="Cerrar sesión" title="Cerrar sesión">${icon('logout', 16)}</button></div></div>
+        <div class="me">${avatar(u, 34)}<div class="grow"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></div><button class="icon-btn" data-action="logout" aria-label="Cerrar sesión" title="Cerrar sesión">${icon('logout', 16)}</button></div></div>
     </aside>
     <div class="scrim" data-action="nav-close"></div>
     <div class="content">
@@ -63,25 +90,46 @@ function shell(main) {
         <button class="icon-btn" data-action="toggle-theme" aria-label="Cambiar tema">${icon(dark ? 'sun' : 'moon')}</button>
         <div class="bell-wrap"><button class="icon-btn" data-action="bell" aria-label="Notificaciones">${icon('bell')}${notes.length ? `<i class="badge">${notes.length}</i>` : ''}</button>
           ${bellOpen ? `<div class="pop"><div class="pop-h">Para vos</div>${notes.length ? notes.map((t) => `<button data-action="open-task" data-id="${t.id}"><span class="prio p-${t.priority}"></span><span class="grow">${esc(t.title)}</span><small class="${t.due < today() ? 'bad-t' : ''}">${relDue(t.due)}</small></button>`).join('') : '<p class="muted pad">Estás al día ✨</p>'}</div>` : ''}</div>
-        <button class="btn primary sm hide-sm" data-action="new-task">${icon('plus', 16)} Nueva</button>
+        ${canWrite() ? `<button class="btn primary sm hide-sm" data-action="new-task">${icon('plus', 16)} Nueva</button>` : ''}
       </header>
       <main id="view" class="view">${main}</main>
     </div></div>`;
 }
 
 function render() {
-  const a = document.activeElement, id = a?.id, pos = a?.selectionStart;
-  const y = document.getElementById('view')?.scrollTop;
   const st = getState();
-  if (!st.meId || !me()) { $app.innerHTML = authScreen(); return; }
+  // preservar foco y texto de campos "vivos" (filtros, añadir rápido) ante re-render por realtime
+  const a = document.activeElement, id = a?.id, pos = a?.selectionStart;
+  const quick = [...document.querySelectorAll('[data-quick]')].map((i) => [i.dataset.quick, i.value, i === a]);
+  const y = document.getElementById('view')?.scrollTop;
+  const boardScroll = document.querySelector('.board')?.scrollLeft;
+
+  if (st.phase === 'boot' || st.phase === 'loading') { $app.innerHTML = splash(); lastKey = ''; return; }
+  if (st.phase === 'anon') { $app.innerHTML = authScreen(); lastKey = ''; return; }
+  if (st.phase === 'recovery') { $app.innerHTML = recoveryScreen(); return; }
+  if (st.phase === 'nows') { $app.innerHTML = nowsScreen(); return; }
+
   const r = route();
-  let main;
-  if (r.name === 'board') main = V.board(project(r.arg) ? r.arg : '');
-  else main = V[r.name]();
+  const key = `${st.wsId}|${r.name}|${r.arg}`;
+  const entering = key !== lastKey; lastKey = key;
+  const main = r.name === 'board' ? V.board(project(r.arg) ? r.arg : '') : V[r.name]();
   $app.innerHTML = shell(main);
-  document.title = `${NAV.find((n) => n[0] === r.name)[1]} · Cadence`;
-  const v = document.getElementById('view'); if (y) v.scrollTop = y;
-  if (id) { const el = document.getElementById(id); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (e) { /* */ } } }
+  document.title = `${NAV.find((n) => n[0] === r.name)[1]} · ${st.workspace} · Cadence`;
+  const v = document.getElementById('view');
+  if (entering) { v.classList.add('enter'); countUp(v); }
+  else { if (y) v.scrollTop = y; if (boardScroll) document.querySelector('.board').scrollLeft = boardScroll; }
+  quick.forEach(([sid, val, focused]) => { const el = document.querySelector(`[data-quick="${sid}"]`); if (el) { el.value = val; if (focused) { el.focus(); el.setSelectionRange(val.length, val.length); } } });
+  if (id) { const el = document.getElementById(id); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* */ } } }
+}
+
+function countUp(root) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  root.querySelectorAll('[data-count]').forEach((el) => {
+    const to = +el.dataset.count; if (!to) return;
+    const t0 = performance.now();
+    const step = (t) => { const p = Math.min(1, (t - t0) / 800); el.textContent = Math.round(to * (1 - (1 - p) ** 3)); if (p < 1) requestAnimationFrame(step); };
+    el.textContent = '0'; requestAnimationFrame(step);
+  });
 }
 
 function applyTheme() {
@@ -90,39 +138,78 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 }
 
-// ---------- Acciones ----------
+// ================= Acciones =================
+const needProject = () => {
+  if (getState().projects.length) return true;
+  toast('Primero creá un proyecto', 'err'); openProject(null); return false;
+};
+
+const authError = (e) => {
+  const m = e?.message || '';
+  if (/invalid login/i.test(m)) return 'Email o contraseña incorrectos.';
+  if (/already registered|already been registered/i.test(m)) return 'Ya existe una cuenta con ese email. Probá iniciar sesión.';
+  if (/not confirmed/i.test(m)) return 'Primero confirmá tu email (revisá tu bandeja de entrada).';
+  if (/rate limit|too many/i.test(m)) return 'Demasiados intentos. Esperá un momento y probá de nuevo.';
+  if (/password/i.test(m)) return 'La contraseña debe tener al menos 6 caracteres.';
+  return m || 'Ocurrió un error. Probá de nuevo.';
+};
+
 const actions = {
   'open-task': (d) => { bellOpen = false; openTask(d.id); },
-  'new-task': (d) => openTask(null, { status: d.status || undefined, projectId: d.project || (route().name === 'board' ? route().arg : '') || undefined }),
-  'new-task-day': (d) => openTask(null, { due: d.date }),
+  'new-task': (d) => { if (needProject()) openTask(null, { status: d.status || undefined, projectId: d.project || (route().name === 'board' ? route().arg : '') || undefined }); },
+  'new-task-day': (d) => { if (needProject()) openTask(null, { due: d.date }); },
+  'toggle-done': (d, el) => {
+    const t = taskById(d.id); if (!t) return;
+    el.classList.add('pop'); el.classList.toggle('on', t.status !== 'done');
+    setTimeout(() => S.updateTask(t.id, { status: t.status === 'done' ? 'todo' : 'done' }), 260);
+  },
   'new-project': () => openProject(null),
   'edit-project': (d) => openProject(d.id),
-  'new-member': () => openMember(null),
+  invite: () => openInvite(),
   'edit-member': (d) => openMember(d.id),
   palette: () => openPalette(),
   'nav-toggle': () => { sidebarOpen = !sidebarOpen; render(); },
   'nav-close': () => { sidebarOpen = false; render(); },
-  bell: () => { bellOpen = !bellOpen; render(); },
-  'toggle-theme': () => mutate((s) => { s.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; }),
-  'set-theme': (d) => mutate((s) => { s.theme = d.theme; }),
-  login: (d) => mutate((s) => { s.meId = d.id; }),
-  logout: () => mutate((s) => { s.meId = null; }),
+  bell: () => { bellOpen = !bellOpen; wsOpen = false; render(); },
+  'ws-menu': () => { wsOpen = !wsOpen; bellOpen = false; render(); },
+  'switch-ws': (d) => { wsOpen = false; if (d.id !== getState().wsId) S.selectWorkspace(d.id); else render(); },
+  'new-ws': () => { wsOpen = false; render(); simpleForm('Crear otro equipo', 'Nombre del equipo', 'name', 'Crear', async (v) => { await S.createWorkspace(v); toast('Equipo creado'); }); },
+  'join-ws': () => { wsOpen = false; render(); simpleForm('Unirme con código', 'Código de invitación', 'code', 'Unirme', async (v) => { await S.joinWorkspace(v); toast('¡Te uniste al equipo!'); }); },
+  'toggle-theme': () => S.setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'),
+  'set-theme': (d) => S.setTheme(d.theme),
+  'auth-mode': (d) => { authMode = d.mode; authInfo = ''; render(); },
+  logout: async () => { await S.signOut(); },
   'clear-filters': () => { Object.assign(V.F, { q: '', assignee: '', prio: '' }); render(); },
   sort: (d) => { V.F.dir = V.F.sort === d.key ? -V.F.dir : 1; V.F.sort = d.key; render(); },
   'cal-prev': () => { V.F.cal = new Date(V.F.cal.getFullYear(), V.F.cal.getMonth() - 1, 1); render(); },
   'cal-next': () => { V.F.cal = new Date(V.F.cal.getFullYear(), V.F.cal.getMonth() + 1, 1); render(); },
   'cal-today': () => { const n = new Date(); V.F.cal = new Date(n.getFullYear(), n.getMonth(), 1); render(); },
   export: () => {
-    const blob = new Blob([JSON.stringify(getState(), null, 2)], { type: 'application/json' });
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `cadence-respaldo-${today()}.json` });
-    a.click(); URL.revokeObjectURL(a.href); toast('Respaldo exportado');
+    const s = getState();
+    const data = { exportedAt: new Date().toISOString(), workspace: s.workspace, projects: s.projects, tasks: s.tasks, members: s.members.map(({ name, email, role }) => ({ name, email, role })) };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `cadence-${today()}.json` });
+    a.click(); URL.revokeObjectURL(a.href); toast('Respaldo descargado');
   },
-  import: () => document.getElementById('import-file').click(),
-  reset: async () => { if (await confirmBox('Se borrarán todos los proyectos, tareas y personas de este navegador.', 'Borrar todo')) { resetAll(); location.hash = ''; } },
+  'delete-ws': async () => { if (await confirmBox(`Se eliminará «${getState().workspace}» con todos sus proyectos y tareas. No se puede deshacer.`, 'Eliminar equipo')) { await S.deleteWorkspace(); toast('Equipo eliminado'); } },
+  'leave-ws': async () => { if (await confirmBox('Dejarás de ver este equipo. Podés volver a entrar con un enlace de invitación.', 'Salir')) await S.removeMember(me().id); },
 };
 
+function simpleForm(title, label, name, cta, onSubmit) {
+  const w = openModal(`<form class="modal-pad"><h3>${title}</h3><label>${label}<input name="${name}" required autocomplete="off"></label><p class="form-msg" data-msg></p>
+    <div class="modal-actions"><span></span><div><button type="button" class="btn" data-x="close">Cancelar</button> <button class="btn primary" type="submit">${cta}</button></div></div></form>`);
+  w.querySelector('[data-x=close]').onclick = () => closeModal(w);
+  w.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('[type=submit]'); btn.disabled = true;
+    try { await onSubmit(new FormData(e.target).get(name).trim()); closeModal(w); }
+    catch (err) { e.target.querySelector('[data-msg]').textContent = err.message; btn.disabled = false; }
+  });
+  setTimeout(() => w.querySelector('input').focus(), 30);
+}
+
 document.addEventListener('click', (e) => {
-  if (bellOpen && !e.target.closest('.bell-wrap')) { bellOpen = false; render(); }
+  if ((bellOpen || wsOpen) && !e.target.closest('.bell-wrap, .ws-switch')) { bellOpen = wsOpen = false; render(); }
   const el = e.target.closest('[data-action]');
   if (!el || e.target.closest('.modal')) return;
   const fn = actions[el.dataset.action];
@@ -130,42 +217,58 @@ document.addEventListener('click', (e) => {
   if (el.tagName === 'A') e.preventDefault();
   fn(el.dataset, el);
 });
-document.addEventListener('keydown', (e) => {
+
+document.addEventListener('keydown', async (e) => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!document.querySelector('.overlay')) openPalette(); return; }
-  if (e.key === 'Escape') { closeModal(); if (bellOpen) { bellOpen = false; render(); } return; }
+  const ready = getState().phase === 'ready';
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && ready) { e.preventDefault(); if (!document.querySelector('.overlay')) openPalette(); return; }
+  if (e.key === 'Escape') { closeModal(); if (bellOpen || wsOpen) { bellOpen = wsOpen = false; render(); } return; }
+  if (e.target.matches('[data-quick]') && e.key === 'Enter') {
+    e.preventDefault();
+    const title = e.target.value.trim(); if (!title) return;
+    const status = e.target.dataset.quick, r = route(), s = getState();
+    const pid = project(r.arg)?.id || (s.projects.length === 1 ? s.projects[0].id : null);
+    if (!pid) { openTask(null, { status, title }); e.target.value = ''; return; }
+    e.target.value = '';
+    S.createTask({ title, status, projectId: pid, assignee: me().id });
+    return;
+  }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.tcard,tr[data-action]') && !typing) { e.preventDefault(); openTask(e.target.dataset.id); return; }
-  if (e.key.toLowerCase() === 'n' && !typing && !e.ctrlKey && !e.metaKey && !document.querySelector('.overlay') && me()) { e.preventDefault(); openTask(null); }
+  if (e.key.toLowerCase() === 'n' && !typing && !e.ctrlKey && !e.metaKey && !document.querySelector('.overlay') && ready && canWrite()) { e.preventDefault(); actions['new-task']({}); }
 });
 
-document.addEventListener('input', (e) => {
-  const k = e.target.dataset.filter;
-  if (k) { V.F[k] = e.target.value; render(); }
-});
+document.addEventListener('input', (e) => { const k = e.target.dataset.filter; if (k) { V.F[k] = e.target.value; render(); } });
 document.addEventListener('change', (e) => {
   if (e.target.matches('[data-route-project]')) location.hash = '#/board' + (e.target.value ? '/' + e.target.value : '');
   else if (e.target.dataset.filter) { V.F[e.target.dataset.filter] = e.target.value; render(); }
-  else if (e.target.id === 'import-file') {
-    const f = e.target.files[0]; if (!f) return;
-    f.text().then((txt) => {
-      try { const d = JSON.parse(txt); if (!Array.isArray(d.tasks) || !Array.isArray(d.members)) throw 0; replaceState(d); toast('Datos importados'); }
-      catch { toast('El archivo no es un respaldo válido de Cadence', 'err'); }
-      e.target.value = '';
-    });
-  }
 });
-document.addEventListener('submit', (e) => {
-  const form = e.target.dataset.form; if (!form) return;
+
+document.addEventListener('submit', async (e) => {
+  const kind = e.target.dataset.form; if (!kind) return;
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
-  if (form === 'signup') createWorkspace({ name: f.name.trim(), email: f.email.trim(), workspace: f.workspace.trim(), demo: !!f.demo });
-  if (form === 'profile') { mutate((s) => { Object.assign(me(), { name: f.name.trim(), email: f.email.trim() }); s.workspace = f.workspace.trim(); }); toast('Perfil actualizado'); }
+  const btn = e.target.querySelector('[type=submit]'), msg = e.target.querySelector('[data-msg]');
+  const label = btn?.textContent; if (btn) { btn.disabled = true; btn.classList.add('loading'); }
+  const say = (t, ok) => { if (msg) { msg.textContent = t; msg.classList.toggle('ok', !!ok); } };
+  try {
+    if (kind === 'login') await S.signIn(f.email.trim(), f.password);
+    else if (kind === 'signup') {
+      const { needsConfirm } = await S.signUp(f.name.trim(), f.email.trim(), f.password);
+      if (needsConfirm) { authMode = 'login'; authInfo = 'Cuenta creada. Revisá tu email para confirmarla y luego iniciá sesión.'; render(); return; }
+    } else if (kind === 'forgot') { await S.sendReset(f.email.trim()); say('Listo. Revisá tu email para continuar.', true); }
+    else if (kind === 'recovery') { await S.setNewPassword(f.password); toast('Contraseña actualizada'); }
+    else if (kind === 'newws') await S.createWorkspace(f.name.trim());
+    else if (kind === 'joinws') await S.joinWorkspace(f.code.trim());
+    else if (kind === 'profile') { await S.updateProfile(f.name.trim()); toast('Perfil actualizado'); }
+    else if (kind === 'workspace') { await S.renameWorkspace(f.workspace.trim()); toast('Equipo actualizado'); }
+  } catch (err) { say(authError(err)); }
+  if (btn && btn.isConnected) { btn.disabled = false; btn.classList.remove('loading'); btn.textContent = label; }
 });
 
 // ---------- Drag & drop del tablero ----------
 let dragId = null;
 document.addEventListener('dragstart', (e) => {
-  const c = e.target.closest?.('.tcard'); if (!c) return;
+  const c = e.target.closest?.('.tcard'); if (!c || !canWrite()) return;
   dragId = c.dataset.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId);
   requestAnimationFrame(() => c.classList.add('dragging'));
 });
@@ -179,23 +282,33 @@ document.addEventListener('dragover', (e) => {
 document.addEventListener('drop', (e) => {
   const body = e.target.closest?.('[data-drop]'); if (!body || !dragId) return;
   e.preventDefault();
-  const status = body.dataset.drop;
   const others = [...body.querySelectorAll('.tcard:not(.dragging)')];
   const idx = others.findIndex((c) => e.clientY < c.getBoundingClientRect().top + c.offsetHeight / 2);
   const ids = others.map((c) => c.dataset.id);
   ids.splice(idx === -1 ? ids.length : idx, 0, dragId);
-  mutate((s) => {
-    const t = s.tasks.find((x) => x.id === dragId); if (!t) return;
-    setStatus(t, status);
-    ids.forEach((id, i) => { const x = s.tasks.find((y) => y.id === id); if (x) x.order = i; });
-  });
-  dragId = null;
+  const id = dragId; dragId = null;
+  S.moveTask(id, body.dataset.drop, ids);
 });
 
+// ---------- Enlaces de invitación (#/join/CODE) ----------
+async function handleJoin() {
+  const m = location.hash.match(/^#\/join\/([\w-]+)/); if (!m) return;
+  const code = m[1].toLowerCase(), st = getState();
+  if (st.phase === 'ready' || st.phase === 'nows') {
+    history.replaceState(null, '', location.pathname + '#/dashboard');
+    try { await S.joinWorkspace(code); toast('¡Te uniste al equipo!'); } catch (err) { toast(err.message, 'err'); }
+  } else {
+    sessionStorage.setItem('cadence.join', code);
+    history.replaceState(null, '', location.pathname);
+    if (st.phase === 'anon') { authMode = 'signup'; render(); }
+  }
+}
+
 // ---------- Init ----------
-load();
 applyTheme();
-subscribe(() => { applyTheme(); render(); });
-window.addEventListener('hashchange', () => { sidebarOpen = false; bellOpen = false; render(); });
+S.subscribe(() => { applyTheme(); render(); if (location.hash.startsWith('#/join/')) handleJoin(); });
+window.addEventListener('hashchange', () => { sidebarOpen = bellOpen = wsOpen = false; if (location.hash.startsWith('#/join/')) handleJoin(); else render(); });
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
 render();
+if (location.hash.startsWith('#/join/')) { const c = location.hash.split('/')[2]; if (c) sessionStorage.setItem('cadence.join', c.toLowerCase()); history.replaceState(null, '', location.pathname); }
+S.init();

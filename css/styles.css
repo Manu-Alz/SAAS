@@ -124,7 +124,7 @@ label > input, label > select, label > textarea { margin-top: 5px; font-weight: 
 
 /* ---------- elementos comunes ---------- */
 .avatar { width: var(--s); height: var(--s); border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-weight: 700; font-size: calc(var(--s) * .38); flex: none; box-shadow: 0 0 0 2px var(--surface); }
-.avatar.empty { background: var(--surface-2); color: var(--muted); border: 1px dashed var(--muted); box-shadow: none; }
+.avatar.noone { background: var(--surface-2); color: var(--muted); border: 1px dashed var(--muted); box-shadow: none; }
 .stack { display: flex; } .stack .avatar { margin-left: -6px; } .stack .avatar:first-child { margin: 0; }
 .prio { width: 4px; height: 18px; border-radius: 3px; flex: none; background: #94a3b8; }
 .p-med { background: #3b82f6; } .p-high { background: var(--warn); } .p-urgent { background: var(--bad); }

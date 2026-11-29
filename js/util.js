@@ -66,7 +66,7 @@ export const logo = (s = 28) =>
 export const initials = (n = '?') => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 export const avatar = (m, size = 28) => m
   ? `<span class="avatar" title="${esc(m.name)}" style="--s:${size}px;background:${m.color}">${esc(initials(m.name))}</span>`
-  : `<span class="avatar empty" title="Sin asignar" style="--s:${size}px">?</span>`;
+  : `<span class="avatar noone" title="Sin asignar" style="--s:${size}px">?</span>`;
 
 const LABEL_COLORS = ['#6366f1', '#ec4899', '#10b981', '#f59e0b', '#06b6d4', '#8b5cf6', '#ef4444', '#3b82f6'];
 export function labelColor(l) {
@@ -112,4 +112,9 @@ export function confirmBox(message, okLabel = 'Eliminar') {
       w._onClose = null; w.remove(); resolve(b.dataset.x === 'yes');
     });
   });
+}
+
+export async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast('Copiado al portapapeles'); }
+  catch { toast('No se pudo copiar', 'err'); }
 }

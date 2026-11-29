@@ -1,6 +1,6 @@
 // Modales: tarea, proyecto, miembro, paleta de comandos.
-import { getState, mutate, me, member, project, taskById, STATUSES, PRIORITIES, ROLES, COLORS, uid, log, setStatus, nextOrder } from './store.js';
-import { esc, icon, avatar, openModal, closeModal, modalBody, confirmBox, toast, timeAgo, labelChip } from './util.js';
+import { getState, me, member, project, taskById, STATUSES, PRIORITIES, ROLES, COLORS, uid, canWrite, isAdmin, createTask, updateTask, deleteTask, createProject, updateProject, deleteProject, setMemberRole, removeMember, regenInvite } from './store.js';
+import { esc, icon, avatar, openModal, closeModal, modalBody, confirmBox, toast, timeAgo, labelChip, copyText } from './util.js';
 import { swatches } from './views.js';
 
 const opt = (list, sel, nameKey = 'name') => list.map((o) => `<option value="${o.id}" ${o.id === sel ? 'selected' : ''}>${esc(o[nameKey])}</option>`).join('');
@@ -10,7 +10,7 @@ export function openTask(id, defaults = {}) {
   const s = getState();
   const existing = id ? taskById(id) : null;
   const draft = existing ? structuredClone(existing) : {
-    id: null, projectId: defaults.projectId || s.projects[0]?.id, title: '', desc: '', status: defaults.status || 'todo',
+    id: null, projectId: defaults.projectId || s.projects[0]?.id, title: defaults.title || '', desc: '', status: defaults.status || 'todo',
     priority: 'med', assignee: defaults.assignee ?? me().id, due: defaults.due || '', labels: [], subtasks: [], comments: [],
   };
   const w = openModal('', { wide: true });
@@ -46,6 +46,7 @@ export function openTask(id, defaults = {}) {
       <div class="tm-foot">${existing ? `<button type="button" class="btn danger-ghost" data-tm="delete">${icon('trash', 16)} Eliminar</button>` : '<span></span>'}
         <div><button type="button" class="btn" data-tm="close">Cancelar</button> <button type="submit" class="btn primary">${existing ? 'Guardar' : 'Crear tarea'}</button></div></div>
     </form>`;
+    if (!canWrite()) root.querySelectorAll('input,select,textarea,button[type=submit],.tm-foot [data-tm=delete]').forEach((x) => { x.disabled = true; });
   };
   const q = (n) => root.querySelector(`[name="${n}"]`);
   const sync = () => {
@@ -69,8 +70,7 @@ export function openTask(id, defaults = {}) {
     else if (a === 'sub-del') { sync(); draft.subtasks.splice(+b.dataset.i, 1); render(); }
     else if (a === 'delete') {
       if (await confirmBox(`Se eliminará «${existing.title}» de forma permanente.`)) {
-        mutate((st) => { st.tasks = st.tasks.filter((t) => t.id !== existing.id); log(`eliminó «${existing.title}»`); });
-        closeModal(w); toast('Tarea eliminada');
+        closeModal(w); deleteTask(existing.id); toast('Tarea eliminada');
       }
     }
   });
@@ -83,18 +83,10 @@ export function openTask(id, defaults = {}) {
   root.addEventListener('submit', (e) => {
     e.preventDefault(); sync();
     if (!draft.title.trim()) { q('title').classList.add('err'); q('title').focus(); toast('Poné un título a la tarea', 'err'); return; }
-    mutate((st) => {
-      if (existing) {
-        const t = st.tasks.find((x) => x.id === existing.id);
-        const newComments = draft.comments.length - t.comments.length;
-        if (draft.status !== t.status) setStatus(t, draft.status);
-        Object.assign(t, { title: draft.title.trim(), desc: draft.desc, priority: draft.priority, assignee: draft.assignee, projectId: draft.projectId, due: draft.due, labels: draft.labels, subtasks: draft.subtasks, comments: draft.comments });
-        if (newComments > 0) log(`comentó en «${t.title}»`, t.id);
-      } else {
-        const t = { ...draft, id: uid(), title: draft.title.trim(), createdAt: new Date().toISOString(), completedAt: draft.status === 'done' ? new Date().toISOString() : null, order: nextOrder(draft.status) };
-        st.tasks.push(t); log(`creó «${t.title}»`, t.id);
-      }
-    });
+    if (existing) {
+      const newComments = draft.comments.length - existing.comments.length;
+      updateTask(existing.id, { title: draft.title.trim(), desc: draft.desc, status: draft.status, priority: draft.priority, assignee: draft.assignee, projectId: draft.projectId, due: draft.due, labels: draft.labels, subtasks: draft.subtasks, comments: draft.comments }, newComments > 0 ? `comentó en «${draft.title.trim()}»` : null);
+    } else createTask({ ...draft, title: draft.title.trim() });
     closeModal(w); toast(existing ? 'Cambios guardados' : 'Tarea creada');
   });
   render();
@@ -116,8 +108,7 @@ export function openProject(id) {
     if (b.dataset.x === 'del') {
       const n = getState().tasks.filter((t) => t.projectId === p.id).length;
       if (await confirmBox(`Se eliminará «${p.name}» y sus ${n} tareas.`)) {
-        mutate((st) => { st.projects = st.projects.filter((x) => x.id !== p.id); st.tasks = st.tasks.filter((t) => t.projectId !== p.id); log(`eliminó el proyecto «${p.name}»`); });
-        closeModal(w); location.hash = '#/projects'; toast('Proyecto eliminado');
+        closeModal(w); location.hash = '#/projects'; deleteProject(p.id); toast('Proyecto eliminado');
       }
     }
   });
@@ -125,42 +116,55 @@ export function openProject(id) {
     e.preventDefault();
     const f = new FormData(e.target), data = { name: f.get('name').trim(), desc: f.get('desc').trim(), color: f.get('color') };
     if (!data.name) return;
-    mutate((st) => {
-      if (p) Object.assign(st.projects.find((x) => x.id === p.id), data);
-      else { st.projects.push({ id: uid(), ...data }); log(`creó el proyecto «${data.name}»`); }
-    });
+    if (p) updateProject(p.id, data); else createProject(data);
     closeModal(w); toast(p ? 'Proyecto actualizado' : 'Proyecto creado');
   });
   setTimeout(() => w.querySelector('[name=name]').focus(), 30);
 }
 
-// ---------------- MIEMBRO ----------------
+// ---------------- MIEMBRO (solo admins) ----------------
 export function openMember(id) {
-  const m = id ? member(id) : null;
+  const m = member(id); if (!m) return;
   const w = openModal(`<form class="modal-pad">
-    <h3>${m ? 'Editar persona' : 'Agregar persona'}</h3>
-    <label>Nombre completo<input name="name" value="${esc(m?.name || '')}" required autocomplete="off"></label>
-    <label>Email<input name="email" type="email" value="${esc(m?.email || '')}" required></label>
-    <label>Rol<select name="role">${ROLES.map((r) => `<option ${m?.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
-    <div class="modal-actions">${m && m.id !== me().id ? `<button type="button" class="btn danger-ghost" data-x="del">Quitar</button>` : '<span></span>'}<div><button type="button" class="btn" data-x="close">Cancelar</button> <button class="btn primary" type="submit">Guardar</button></div></div></form>`);
+    <div class="m-top">${avatar(m, 44)}<div><h3>${esc(m.name)}</h3><div class="muted sm">${esc(m.email)}</div></div></div>
+    <label>Rol en el equipo<select name="role">${ROLES.map((r) => `<option value="${r.id}" ${m.role === r.id ? 'selected' : ''}>${r.name}</option>`).join('')}</select></label>
+    <p class="muted sm">Admin: gestiona el equipo. Miembro: crea y edita tareas. Solo lectura: puede ver pero no modificar.</p>
+    <div class="modal-actions"><button type="button" class="btn danger-ghost" data-x="del">Quitar del equipo</button><div><button type="button" class="btn" data-x="close">Cancelar</button> <button class="btn primary" type="submit">Guardar</button></div></div></form>`);
   w.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-x]'); if (!b) return;
     if (b.dataset.x === 'close') closeModal(w);
     if (b.dataset.x === 'del' && await confirmBox(`«${m.name}» dejará el equipo y sus tareas quedarán sin asignar.`, 'Quitar')) {
-      mutate((st) => { st.members = st.members.filter((x) => x.id !== m.id); st.tasks.forEach((t) => { if (t.assignee === m.id) t.assignee = null; }); });
-      closeModal(w); toast('Persona quitada');
+      closeModal(w); removeMember(m.id); toast('Persona quitada');
     }
   });
   w.addEventListener('submit', (e) => {
     e.preventDefault();
-    const f = new FormData(e.target), data = { name: f.get('name').trim(), email: f.get('email').trim(), role: f.get('role') };
-    mutate((st) => {
-      if (m) Object.assign(st.members.find((x) => x.id === m.id), data);
-      else { st.members.push({ id: uid(), ...data, color: COLORS[st.members.length % COLORS.length] }); log(`agregó a ${data.name} al equipo`); }
-    });
-    closeModal(w); toast(m ? 'Cambios guardados' : 'Persona agregada');
+    setMemberRole(m.id, new FormData(e.target).get('role'));
+    closeModal(w); toast('Rol actualizado');
   });
-  setTimeout(() => w.querySelector('[name=name]').focus(), 30);
+}
+
+// ---------------- INVITAR ----------------
+export function openInvite() {
+  const link = () => `${location.origin}${location.pathname}#/join/${getState().inviteCode}`;
+  const w = openModal('');
+  const root = modalBody(w);
+  const render = () => {
+    root.innerHTML = `<div class="modal-pad"><div class="tm-head tight"><h3>Invitar a ${esc(getState().workspace)}</h3><button class="icon-btn" data-x="close" aria-label="Cerrar">${icon('x')}</button></div>
+      <p class="muted">Compartí este enlace. Quien lo abra, crea su cuenta (o inicia sesión) y entra directo al equipo.</p>
+      <div class="copy-row"><input readonly value="${esc(link())}" aria-label="Enlace de invitación"><button class="btn primary" data-x="copy-link">${icon('check', 16)} Copiar</button></div>
+      <div class="muted sm">O compartí solo el código: <b class="code">${esc(getState().inviteCode)}</b> <button class="btn ghost sm" data-x="copy-code">Copiar</button></div>
+      ${isAdmin() ? `<div class="modal-actions"><button class="btn danger-ghost" data-x="regen">Generar enlace nuevo</button><span class="muted sm">El anterior dejará de funcionar.</span></div>` : ''}</div>`;
+  };
+  root.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-x]'); if (!b) return;
+    const x = b.dataset.x;
+    if (x === 'close') closeModal(w);
+    else if (x === 'copy-link') copyText(link());
+    else if (x === 'copy-code') copyText(getState().inviteCode);
+    else if (x === 'regen' && await confirmBox('El enlace actual dejará de funcionar para nuevas personas.', 'Generar nuevo')) { await regenInvite(); render(); toast('Enlace renovado'); }
+  });
+  render();
 }
 
 // ---------------- PALETA DE COMANDOS ----------------
@@ -169,9 +173,10 @@ export function openPalette(go) {
   const nav = [['Dashboard', '#/dashboard', 'home'], ['Tablero', '#/board', 'board'], ['Lista de tareas', '#/list', 'list'], ['Calendario', '#/calendar', 'calendar'], ['Equipo', '#/team', 'team'], ['Proyectos', '#/projects', 'folder'], ['Ajustes', '#/settings', 'settings']]
     .map(([label, hash, ic]) => ({ label, hint: 'Ir a', ic, run: () => (location.hash = hash) }));
   const actions = [
-    { label: 'Nueva tarea', hint: 'Acción', ic: 'plus', run: () => openTask(null) },
-    { label: 'Nuevo proyecto', hint: 'Acción', ic: 'folder', run: () => openProject(null) },
-    { label: 'Agregar persona', hint: 'Acción', ic: 'team', run: () => openMember(null) },
+    ...(canWrite() ? [
+      { label: 'Nueva tarea', hint: 'Acción', ic: 'plus', run: () => openTask(null) },
+      { label: 'Nuevo proyecto', hint: 'Acción', ic: 'folder', run: () => openProject(null) }] : []),
+    { label: 'Invitar personas', hint: 'Acción', ic: 'team', run: () => openInvite() },
   ];
   const w = openModal(`<div class="palette"><div class="pal-in">${icon('search')}<input placeholder="Buscar tareas, ir a una vista, crear…" autocomplete="off"><kbd>Esc</kbd></div><ul class="pal-list"></ul></div>`);
   w.classList.add('top');

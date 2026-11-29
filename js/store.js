@@ -1,9 +1,9 @@
-// Estado + persistencia (localStorage). Sin backend: todo vive en el navegador.
-import { iso, addDays } from './util.js';
+// Estado en memoria + capa de datos Supabase (auth, RLS, realtime). Actualizaciones optimistas.
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { toast } from './util.js';
 
-const KEY = 'cadence.v1';
-const subs = new Set();
-let state = blank();
+export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
 
 export const STATUSES = [
   { id: 'todo', name: 'Por hacer', color: '#64748b' },
@@ -12,122 +12,314 @@ export const STATUSES = [
   { id: 'done', name: 'Hecho', color: '#10b981' },
 ];
 export const PRIORITIES = [
-  { id: 'low', name: 'Baja' },
-  { id: 'med', name: 'Media' },
-  { id: 'high', name: 'Alta' },
-  { id: 'urgent', name: 'Urgente' },
+  { id: 'low', name: 'Baja' }, { id: 'med', name: 'Media' }, { id: 'high', name: 'Alta' }, { id: 'urgent', name: 'Urgente' },
 ];
-export const ROLES = ['Admin', 'Miembro', 'Invitado'];
+export const ROLES = [{ id: 'admin', name: 'Admin' }, { id: 'member', name: 'Miembro' }, { id: 'viewer', name: 'Solo lectura' }];
+export const roleName = (id) => ROLES.find((r) => r.id === id)?.name || id;
 export const COLORS = ['#6366f1', '#8b5cf6', '#ec4899', '#ef4444', '#f59e0b', '#10b981', '#06b6d4', '#3b82f6'];
+export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2, 12));
 
-export const uid = () => Math.random().toString(36).slice(2, 10);
-function blank() {
-  return { meId: null, workspace: '', theme: 'system', members: [], projects: [], tasks: [], activity: [] };
-}
+const subs = new Set();
+const state = {
+  phase: 'boot', // boot | anon | recovery | loading | nows | ready
+  user: null, profile: null, workspaces: [], wsId: null, workspace: '', inviteCode: '', myRole: 'member',
+  members: [], projects: [], tasks: [], activity: [],
+  theme: (() => { try { return localStorage.getItem('cadence.theme') || 'system'; } catch { return 'system'; } })(),
+};
+let channel = null;
 
 export const getState = () => state;
-export const me = () => state.members.find((m) => m.id === state.meId) || null;
+export const subscribe = (fn) => (subs.add(fn), () => subs.delete(fn));
+const notify = () => subs.forEach((f) => f());
+const setPhase = (p) => { state.phase = p; notify(); };
+
+export const me = () => state.members.find((m) => m.id === state.user?.id)
+  || (state.user ? { id: state.user.id, name: state.profile?.name || state.user.email, email: state.user.email, color: state.profile?.color || COLORS[0], role: state.myRole } : null);
 export const member = (id) => state.members.find((m) => m.id === id) || null;
 export const project = (id) => state.projects.find((p) => p.id === id) || null;
 export const taskById = (id) => state.tasks.find((t) => t.id === id) || null;
-export const subscribe = (fn) => (subs.add(fn), () => subs.delete(fn));
+export const isAdmin = () => state.myRole === 'admin';
+export const canWrite = () => state.myRole !== 'viewer';
 
-export function load() {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) state = { ...blank(), ...JSON.parse(raw) };
-  } catch (e) { state = blank(); }
-}
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* cuota/privado */ }
-}
-export function mutate(fn) { fn(state); save(); subs.forEach((f) => f()); }
-export function replaceState(next) { state = { ...blank(), ...next }; save(); subs.forEach((f) => f()); }
-export function resetAll() { state = blank(); save(); subs.forEach((f) => f()); }
-
-export function log(text, taskId = null) {
-  state.activity.unshift({ id: uid(), by: state.meId, text, taskId, at: new Date().toISOString() });
-  state.activity.length = Math.min(state.activity.length, 120);
+export function setTheme(t) {
+  state.theme = t;
+  try { localStorage.setItem('cadence.theme', t); } catch { /* */ }
+  notify();
 }
 
-export function setStatus(task, status) {
-  if (task.status === status) return;
-  const was = task.status;
-  task.status = status;
-  task.completedAt = status === 'done' ? new Date().toISOString() : null;
-  const name = STATUSES.find((s) => s.id === status).name;
-  log(status === 'done' ? `completó «${task.title}»` : `movió «${task.title}» a ${name}`, task.id);
-  return was;
+// ---------- mapeos fila <-> cliente ----------
+const rowToTask = (r) => ({
+  id: r.id, projectId: r.project_id, title: r.title, desc: r.description || '', status: r.status, priority: r.priority,
+  assignee: r.assignee, due: r.due || '', labels: r.labels || [], subtasks: r.subtasks || [], comments: r.comments || [],
+  order: r.position ?? 0, createdAt: r.created_at, completedAt: r.completed_at,
+});
+const KEYMAP = { projectId: 'project_id', desc: 'description', order: 'position', completedAt: 'completed_at' };
+function patchToRow(p) {
+  const row = {};
+  for (const [k, v] of Object.entries(p)) {
+    if (k === 'id' || k === 'createdAt') continue;
+    row[KEYMAP[k] || k] = k === 'due' ? (v || null) : v;
+  }
+  return row;
+}
+const rowToProject = (r) => ({ id: r.id, name: r.name, desc: r.description || '', color: r.color });
+const rowToActivity = (r) => ({ id: r.id, by: r.user_id, text: r.text, taskId: r.task_id, at: r.created_at });
+
+const fail = async (e, msg = 'No se pudo guardar el cambio') => {
+  console.error(e);
+  toast(e?.message?.includes('row-level security') ? 'No tenés permisos para hacer esto' : msg, 'err');
+  if (state.wsId) await loadWorkspaceData(state.wsId, true);
+};
+
+// ---------- Auth ----------
+export async function init() {
+  sb.auth.onAuthStateChange((event, session) => {
+    setTimeout(async () => {
+      if (event === 'PASSWORD_RECOVERY') { state.user = session.user; setPhase('recovery'); return; }
+      if (event === 'SIGNED_OUT') { clearData(); setPhase('anon'); return; }
+      if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') {
+        if (!session) { if (event === 'INITIAL_SESSION') setPhase('anon'); return; }
+        if (state.user?.id === session.user.id && state.phase !== 'boot') return;
+        if (state.phase === 'recovery') return;
+        await bootUser(session.user);
+      }
+    }, 0);
+  });
 }
 
+function clearData() {
+  if (channel) sb.removeChannel(channel);
+  channel = null;
+  Object.assign(state, { user: null, profile: null, workspaces: [], wsId: null, workspace: '', inviteCode: '', members: [], projects: [], tasks: [], activity: [] });
+}
+
+async function bootUser(user) {
+  state.user = user; setPhase('loading');
+  const { data: prof } = await sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
+  state.profile = prof;
+  const pending = sessionStorage.getItem('cadence.join');
+  if (pending) { sessionStorage.removeItem('cadence.join'); await joinWorkspace(pending, true); }
+  await loadWorkspaces();
+  if (!state.workspaces.length) { setPhase('nows'); return; }
+  const saved = localStorage.getItem('cadence.ws');
+  await selectWorkspace(state.workspaces.find((w) => w.id === saved)?.id || state.workspaces[0].id);
+}
+
+export async function signUp(name, email, password) {
+  const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name }, emailRedirectTo: location.origin + location.pathname } });
+  if (error) throw error;
+  return { needsConfirm: !data.session };
+}
+export async function signIn(email, password) {
+  const { error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) throw error;
+}
+export const signOut = () => sb.auth.signOut();
+export async function sendReset(email) {
+  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+  if (error) throw error;
+}
+export async function setNewPassword(password) {
+  const { error } = await sb.auth.updateUser({ password });
+  if (error) throw error;
+  await bootUser(state.user);
+}
+
+// ---------- Workspaces ----------
+async function loadWorkspaces() {
+  const { data, error } = await sb.from('workspace_members').select('role, workspaces(id, name, invite_code)').eq('user_id', state.user.id);
+  if (error) { console.error(error); toast('No se pudieron cargar tus equipos', 'err'); return; }
+  state.workspaces = data.filter((r) => r.workspaces).map((r) => ({ id: r.workspaces.id, name: r.workspaces.name, code: r.workspaces.invite_code, role: r.role }));
+}
+
+export async function selectWorkspace(id) {
+  const w = state.workspaces.find((x) => x.id === id); if (!w) return;
+  state.wsId = id; state.workspace = w.name; state.inviteCode = w.code; state.myRole = w.role;
+  try { localStorage.setItem('cadence.ws', id); } catch { /* */ }
+  setPhase('loading');
+  await loadWorkspaceData(id);
+  subscribeRealtime(id);
+  setPhase('ready');
+}
+
+async function loadWorkspaceData(id, silent = false) {
+  const [p, t, m, a] = await Promise.all([
+    sb.from('projects').select('*').eq('workspace_id', id).order('created_at'),
+    sb.from('tasks').select('*').eq('workspace_id', id),
+    sb.from('workspace_members').select('user_id, role').eq('workspace_id', id),
+    sb.from('activity').select('*').eq('workspace_id', id).order('created_at', { ascending: false }).limit(40),
+  ]);
+  if (id !== state.wsId) return;
+  const ids = (m.data || []).map((x) => x.user_id);
+  const { data: profs } = ids.length ? await sb.from('profiles').select('*').in('id', ids) : { data: [] };
+  state.projects = (p.data || []).map(rowToProject);
+  state.tasks = (t.data || []).map(rowToTask);
+  state.activity = (a.data || []).map(rowToActivity);
+  state.members = (m.data || []).map((x) => {
+    const pr = (profs || []).find((y) => y.id === x.user_id) || {};
+    return { id: x.user_id, role: x.role, name: pr.name || pr.email || 'Usuario', email: pr.email || '', color: pr.color || COLORS[0] };
+  });
+  state.myRole = state.members.find((x) => x.id === state.user.id)?.role || state.myRole;
+  if (silent) notify();
+}
+
+function subscribeRealtime(id) {
+  if (channel) sb.removeChannel(channel);
+  const f = `workspace_id=eq.${id}`;
+  const upsert = (arr, item) => { const i = arr.findIndex((x) => x.id === item.id); if (i >= 0) arr[i] = item; else arr.push(item); };
+  let reloadT;
+  channel = sb.channel(`ws:${id}`)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks', filter: f }, (p) => {
+      if (p.eventType === 'DELETE') state.tasks = state.tasks.filter((t) => t.id !== p.old.id);
+      else upsert(state.tasks, rowToTask(p.new));
+      notify();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects', filter: f }, (p) => {
+      if (p.eventType === 'DELETE') { state.projects = state.projects.filter((x) => x.id !== p.old.id); state.tasks = state.tasks.filter((t) => t.projectId !== p.old.id); }
+      else upsert(state.projects, rowToProject(p.new));
+      notify();
+    })
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'activity', filter: f }, (p) => {
+      if (!state.activity.some((a) => a.id === p.new.id)) { state.activity.unshift(rowToActivity(p.new)); state.activity.length = Math.min(state.activity.length, 40); notify(); }
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'workspace_members', filter: f }, () => {
+      clearTimeout(reloadT); reloadT = setTimeout(() => loadWorkspaceData(id, true), 300);
+    })
+    .subscribe();
+}
+
+export async function createWorkspace(name) {
+  const { data, error } = await sb.rpc('create_workspace', { p_name: name });
+  if (error) throw error;
+  await loadWorkspaces(); await selectWorkspace(data);
+}
+export async function joinWorkspace(code, quiet = false) {
+  const { data, error } = await sb.rpc('join_workspace', { p_code: code });
+  if (error) {
+    if (!quiet) throw new Error(error.message.includes('invalid_code') ? 'El código no es válido' : error.message);
+    toast('El código de invitación no es válido', 'err'); return;
+  }
+  if (!quiet) { await loadWorkspaces(); await selectWorkspace(data); }
+  else localStorage.setItem('cadence.ws', data);
+}
+export async function renameWorkspace(name) {
+  const { error } = await sb.from('workspaces').update({ name }).eq('id', state.wsId);
+  if (error) return fail(error);
+  state.workspace = name; const w = state.workspaces.find((x) => x.id === state.wsId); if (w) w.name = name; notify();
+}
+export async function deleteWorkspace() {
+  const { error } = await sb.from('workspaces').delete().eq('id', state.wsId);
+  if (error) return fail(error, 'No se pudo eliminar el equipo');
+  localStorage.removeItem('cadence.ws'); await bootUser(state.user);
+}
+export async function regenInvite() {
+  const { data, error } = await sb.rpc('regenerate_invite_code', { p_ws: state.wsId });
+  if (error) return fail(error);
+  state.inviteCode = data; const w = state.workspaces.find((x) => x.id === state.wsId); if (w) w.code = data; notify();
+}
+
+// ---------- Actividad ----------
+export async function log(text, taskId = null) {
+  const row = { id: uid(), workspace_id: state.wsId, user_id: state.user.id, text, task_id: taskId };
+  state.activity.unshift({ id: row.id, by: row.user_id, text, taskId, at: new Date().toISOString() });
+  state.activity.length = Math.min(state.activity.length, 40);
+  await sb.from('activity').insert(row);
+}
+
+// ---------- Tareas ----------
 export function nextOrder(status) {
   const o = state.tasks.filter((t) => t.status === status).map((t) => t.order ?? 0);
   return o.length ? Math.max(...o) + 1 : 0;
 }
 
-// ---------- Alta de workspace ----------
-export function createWorkspace({ name, email, workspace, demo }) {
-  state = blank();
-  state.workspace = workspace || 'Mi equipo';
-  const owner = { id: uid(), name, email, role: 'Admin', color: COLORS[0] };
-  state.members.push(owner);
-  state.meId = owner.id;
-  if (demo) seedDemo(owner);
-  else {
-    state.projects.push({ id: uid(), name: 'Mi primer proyecto', color: COLORS[1], desc: 'Empezá creando tareas.' });
-  }
-  save(); subs.forEach((f) => f());
+export async function createTask(d) {
+  const t = {
+    id: uid(), projectId: d.projectId, title: d.title, desc: d.desc || '', status: d.status || 'todo', priority: d.priority || 'med',
+    assignee: d.assignee || null, due: d.due || '', labels: d.labels || [], subtasks: d.subtasks || [], comments: d.comments || [],
+    order: nextOrder(d.status || 'todo'), createdAt: new Date().toISOString(), completedAt: d.status === 'done' ? new Date().toISOString() : null,
+  };
+  state.tasks.push(t); notify();
+  const { error } = await sb.from('tasks').insert({ ...patchToRow(t), id: t.id, workspace_id: state.wsId, created_at: t.createdAt });
+  if (error) return fail(error);
+  log(`creó «${t.title}»`, t.id);
+  return t;
 }
 
-function seedDemo(owner) {
-  const people = [
-    ['Lucía Fernández', 'lucia@ejemplo.com', 'Admin', COLORS[2]],
-    ['Mateo Silva', 'mateo@ejemplo.com', 'Miembro', COLORS[5]],
-    ['Valentina Cruz', 'vale@ejemplo.com', 'Miembro', COLORS[4]],
-    ['Diego Ramos', 'diego@ejemplo.com', 'Miembro', COLORS[6]],
-  ].map(([name, email, role, color]) => ({ id: uid(), name, email, role, color }));
-  const team = [owner, ...people];
-  state.members.push(...people);
+export async function updateTask(id, patch, logText) {
+  const t = taskById(id); if (!t) return;
+  if (patch.status && patch.status !== t.status) {
+    patch.completedAt = patch.status === 'done' ? new Date().toISOString() : null;
+    logText = logText || (patch.status === 'done' ? `completó «${t.title}»` : `movió «${t.title}» a ${STATUSES.find((s) => s.id === patch.status).name}`);
+  }
+  Object.assign(t, patch); notify();
+  const { error } = await sb.from('tasks').update(patchToRow(patch)).eq('id', id);
+  if (error) return fail(error);
+  if (logText) log(logText, id);
+}
 
-  const P = [
-    { id: uid(), name: 'Lanzamiento web', color: COLORS[0], desc: 'Nuevo sitio y campaña de lanzamiento.' },
-    { id: uid(), name: 'App móvil', color: COLORS[5], desc: 'Versión 2.0 de la aplicación.' },
-    { id: uid(), name: 'Operaciones', color: COLORS[4], desc: 'Procesos internos y soporte.' },
-  ];
-  state.projects.push(...P);
+export async function moveTask(id, status, orderedIds) {
+  const t = taskById(id); if (!t) return;
+  const changedStatus = t.status !== status;
+  const updates = [];
+  orderedIds.forEach((tid, i) => {
+    const x = taskById(tid); if (!x) return;
+    if (tid === id && changedStatus) { x.status = status; x.completedAt = status === 'done' ? new Date().toISOString() : null; updates.push([tid, { status, completed_at: x.completedAt, position: i }]); x.order = i; }
+    else if (x.order !== i) { x.order = i; updates.push([tid, { position: i }]); }
+  });
+  notify();
+  const res = await Promise.all(updates.map(([tid, row]) => sb.from('tasks').update(row).eq('id', tid)));
+  const bad = res.find((r) => r.error); if (bad) return fail(bad.error);
+  if (changedStatus) log(status === 'done' ? `completó «${t.title}»` : `movió «${t.title}» a ${STATUSES.find((s) => s.id === status).name}`, id);
+}
 
-  const T = (p, title, status, priority, who, due, labels, subs, doneAgo, desc = '') => {
-    const t = {
-      id: uid(), projectId: P[p].id, title, desc, status, priority,
-      assignee: who === null ? null : team[who].id,
-      due: due === null ? '' : iso(addDays(due)),
-      labels, subtasks: subs.map(([t, d]) => ({ id: uid(), t, done: d })),
-      comments: [], createdAt: new Date(Date.now() - 864e5 * 9).toISOString(),
-      completedAt: null, order: state.tasks.filter((x) => x.status === status).length,
-    };
-    if (status === 'done') t.completedAt = new Date(Date.now() - 864e5 * (doneAgo ?? 1)).toISOString();
-    state.tasks.push(t);
-    return t;
-  };
+export async function deleteTask(id) {
+  const t = taskById(id); if (!t) return;
+  state.tasks = state.tasks.filter((x) => x.id !== id); notify();
+  const { error } = await sb.from('tasks').delete().eq('id', id);
+  if (error) return fail(error);
+  log(`eliminó «${t.title}»`);
+}
 
-  T(0, 'Definir arquitectura de la información', 'done', 'high', 1, -5, ['UX'], [['Mapa del sitio', true], ['Wireframes', true]], 5);
-  T(0, 'Diseñar landing principal', 'done', 'high', 2, -3, ['Diseño'], [], 3);
-  T(0, 'Redactar textos del home', 'review', 'med', 3, 1, ['Contenido'], [['Borrador', true], ['Revisión legal', false]], null, 'Tono cercano y directo. Máximo 120 palabras por sección.');
-  T(0, 'Implementar formulario de contacto', 'doing', 'high', 0, 2, ['Dev'], [['Validaciones', true], ['Envío por email', false], ['Antispam', false]]);
-  T(0, 'Configurar analítica y eventos', 'doing', 'med', 4, 4, ['Dev', 'Datos'], []);
-  T(0, 'Campaña de email de lanzamiento', 'todo', 'urgent', 3, -1, ['Marketing'], [['Segmentar lista', false], ['Diseñar plantilla', false]]);
-  T(0, 'Optimizar rendimiento (Lighthouse > 90)', 'todo', 'med', 1, 8, ['Dev'], []);
+// ---------- Proyectos ----------
+export async function createProject(d) {
+  const p = { id: uid(), name: d.name, desc: d.desc || '', color: d.color };
+  state.projects.push(p); notify();
+  const { error } = await sb.from('projects').insert({ id: p.id, workspace_id: state.wsId, name: p.name, description: p.desc, color: p.color });
+  if (error) return fail(error);
+  log(`creó el proyecto «${p.name}»`); return p;
+}
+export async function updateProject(id, d) {
+  const p = project(id); if (!p) return;
+  Object.assign(p, d); notify();
+  const { error } = await sb.from('projects').update({ name: p.name, description: p.desc, color: p.color }).eq('id', id);
+  if (error) return fail(error);
+}
+export async function deleteProject(id) {
+  const p = project(id); if (!p) return;
+  state.projects = state.projects.filter((x) => x.id !== id); state.tasks = state.tasks.filter((t) => t.projectId !== id); notify();
+  const { error } = await sb.from('projects').delete().eq('id', id);
+  if (error) return fail(error);
+  log(`eliminó el proyecto «${p.name}»`);
+}
 
-  T(1, 'Rediseño del onboarding', 'doing', 'high', 2, 3, ['UX', 'Diseño'], [['Investigación', true], ['Prototipo', false]]);
-  T(1, 'Notificaciones push', 'todo', 'med', 1, 10, ['Dev'], []);
-  T(1, 'Corregir crash en Android 12', 'review', 'urgent', 4, 0, ['Bug'], [['Reproducir', true], ['Parche', true], ['QA', false]]);
-  T(1, 'Modo oscuro', 'done', 'low', 0, -6, ['Diseño'], [], 2);
-  T(1, 'Pruebas de usabilidad (5 usuarios)', 'todo', 'med', null, 12, ['UX'], []);
-
-  T(2, 'Renovar contrato de hosting', 'todo', 'high', 0, 5, ['Admin'], []);
-  T(2, 'Documentar proceso de soporte', 'doing', 'low', 3, 6, ['Docs'], [['Flujo de tickets', true], ['SLA', false]]);
-  T(2, 'Auditoría de accesos', 'done', 'med', 4, -2, ['Seguridad'], [], 1);
-  T(2, 'Plan de capacitación Q1', 'done', 'low', 2, -4, ['RRHH'], [], 4);
-
-  log('creó el espacio de trabajo');
+// ---------- Equipo / perfil ----------
+export async function setMemberRole(userId, role) {
+  const m = member(userId); if (!m) return;
+  m.role = role; notify();
+  const { error } = await sb.from('workspace_members').update({ role }).eq('workspace_id', state.wsId).eq('user_id', userId);
+  if (error) return fail(error);
+}
+export async function removeMember(userId) {
+  if (userId !== state.user.id) await sb.from('tasks').update({ assignee: null }).eq('workspace_id', state.wsId).eq('assignee', userId);
+  const { error } = await sb.from('workspace_members').delete().eq('workspace_id', state.wsId).eq('user_id', userId);
+  if (error) return fail(error);
+  if (userId === state.user.id) { localStorage.removeItem('cadence.ws'); await bootUser(state.user); return; }
+  state.members = state.members.filter((m) => m.id !== userId);
+  state.tasks.forEach((t) => { if (t.assignee === userId) t.assignee = null; });
+  notify();
+}
+export async function updateProfile(name) {
+  const { error } = await sb.from('profiles').update({ name }).eq('id', state.user.id);
+  if (error) return fail(error);
+  const m = me(); if (m) m.name = name; if (state.profile) state.profile.name = name; notify();
 }
