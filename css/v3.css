@@ -1,0 +1,78 @@
+/* v3 — arrastre con puntero, subtareas en tarjeta, calendario, transiciones de tema */
+
+/* cambio de tema: revelado circular */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-old(root) { z-index: 1; }
+::view-transition-new(root) { z-index: 2; }
+
+/* cierre de modales */
+.overlay.out { opacity: 0; pointer-events: none; }
+.overlay.out .modal { transform: translateY(8px) scale(.98); }
+.overlay { transition: opacity .2s; }
+
+/* tarjetas: arrastre */
+.tcard { touch-action: pan-y; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.tcard:active { cursor: grabbing; }
+body.is-dragging { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+body.is-dragging * { cursor: grabbing !important; }
+.tcard.dragging { opacity: 0; height: 0; padding: 0; margin: 0; border: 0; overflow: hidden; box-shadow: none; }
+.tcard.ghost { position: fixed; z-index: 500; pointer-events: none; margin: 0; cursor: grabbing; box-shadow: 0 18px 40px rgba(15,23,42,.28); border-color: var(--accent); opacity: .97; will-change: transform; }
+:root[data-theme="dark"] .tcard.ghost { box-shadow: 0 18px 40px rgba(0,0,0,.6); }
+.drop-ph { border-radius: 11px; border: 2px dashed var(--accent); background: var(--accent-soft); animation: phIn .18s ease; }
+@keyframes phIn { from { opacity: 0; transform: scaleY(.6); } }
+.col-body:has(.drop-ph) .col-empty { display: none; }
+.col-body.over { outline-style: solid; outline-width: 2px; }
+.col-body { min-height: 64px; }
+
+/* tareas nuevas */
+.tcard.fresh, tr.fresh { animation: fresh 1.2s cubic-bezier(.2,.8,.2,1); }
+@keyframes fresh { 0% { opacity: 0; transform: scale(.92) translateY(-8px); box-shadow: 0 0 0 0 var(--accent); } 35% { opacity: 1; transform: none; box-shadow: 0 0 0 4px var(--accent-soft); } 100% { box-shadow: none; } }
+
+/* partículas al completar */
+.spark { position: fixed; z-index: 600; width: 7px; height: 7px; border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%); animation: spark .65s cubic-bezier(.2,.7,.3,1) forwards; }
+@keyframes spark { to { transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(.2); opacity: 0; } }
+
+/* subtareas en la tarjeta */
+.tc-progress { margin: -2px 0; }
+.chip-btn { border: 0; cursor: pointer; transition: background .15s, color .15s, transform .12s; font: inherit; font-size: 12px; font-weight: 550; }
+.chip-btn:hover { background: var(--accent-soft); color: var(--accent); }
+.chip-btn:active { transform: scale(.94); }
+.chip-btn.on { background: var(--accent-soft); color: var(--accent); }
+.ghost-chip { background: transparent; border: 1px dashed var(--line); opacity: 0; transition: opacity .15s; }
+.tcard:hover .ghost-chip, .ghost-chip:focus-visible { opacity: 1; }
+@media (hover: none) { .ghost-chip { opacity: 1; } }
+.subs-mini { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 6px; cursor: default; animation: expand .22s ease; transform-origin: top; }
+@keyframes expand { from { opacity: 0; transform: translateY(-6px); } }
+.subs-mini ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.chk.sm { font-size: 13px; padding: 3px 0; align-items: flex-start; } .chk.sm input { margin-top: 2px; flex: none; }
+.chk span { transition: color .2s; }
+.sub-add { font-size: 12px; padding: 6px 8px; border-style: dashed; background: transparent; }
+.sub-add:focus { border-style: solid; background: var(--surface); }
+
+/* calendario */
+.day-top { display: flex; justify-content: space-between; align-items: center; }
+.day-add { opacity: 0; color: var(--muted); width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; transition: opacity .15s, background .15s; }
+.day:hover .day-add { opacity: 1; background: var(--accent-soft); color: var(--accent); }
+.day { transition: background .15s; }
+.ev { cursor: pointer; transition: filter .15s, transform .12s; } .ev:hover { filter: brightness(.95); transform: translateX(2px); }
+.ev-created { border-left-style: dashed; background: transparent; color: var(--muted); border: 1px dashed color-mix(in srgb, var(--c) 55%, transparent); border-left-width: 3px; }
+.ev-done { background: rgba(16,185,129,.14); border-left-color: var(--good); color: #047857; }
+:root[data-theme="dark"] .ev-done { color: #34d399; }
+.more { border: 0; background: transparent; text-align: left; cursor: pointer; font: inherit; font-size: 11px; color: var(--accent); font-weight: 600; padding: 0 4px; } .more:hover { text-decoration: underline; }
+.lg { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.lg-item { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 600; padding: 0 6px; }
+.lg-due { width: 10px; height: 10px; border-radius: 3px; background: var(--accent); display: inline-block; }
+.lg-toggle { border: 1px solid var(--line); background: var(--surface); border-radius: 99px; padding: 5px 12px; font-size: 12px; font-weight: 600; color: var(--muted); transition: .15s; }
+.lg-toggle:hover { border-color: var(--accent); color: var(--text); }
+.lg-toggle.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.cal-grid.slide-next { animation: slideNext .35s cubic-bezier(.2,.8,.2,1); } .cal-grid.slide-prev { animation: slidePrev .35s cubic-bezier(.2,.8,.2,1); }
+@keyframes slideNext { from { opacity: 0; transform: translateX(28px); } }
+@keyframes slidePrev { from { opacity: 0; transform: translateX(-28px); } }
+.cap { text-transform: capitalize; }
+.day-group { display: grid; gap: 6px; } .day-list { display: grid; gap: 4px; } .day-list .ev { padding: 6px 8px; font-size: 13px; white-space: normal; }
+
+/* botón invitar */
+.invite-btn { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.invite-btn:hover { background: var(--accent-soft); }
+@media (max-width: 900px) { .invite-btn span { display: none; } .invite-btn { padding: 6px 8px; } .lg { margin-left: 0; } }
+.cal-title, .cap { text-transform: none; } .cal-title::first-letter, .cap::first-letter { text-transform: uppercase; }

@@ -95,10 +95,11 @@ export function openModal(html, { wide = false, onClose } = {}) {
   return wrap;
 }
 export function closeModal(wrap) {
-  if (!wrap) wrap = [...document.querySelectorAll('.overlay')].pop();
-  if (!wrap) return;
+  if (!wrap) wrap = [...document.querySelectorAll('.overlay:not(.out)')].pop();
+  if (!wrap || wrap.classList.contains('out')) return;
   wrap._onClose?.();
-  wrap.remove();
+  wrap.classList.remove('in'); wrap.classList.add('out');
+  setTimeout(() => wrap.remove(), 200);
 }
 export const modalBody = (wrap) => wrap.querySelector('.modal');
 

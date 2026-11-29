@@ -323,3 +323,17 @@ export async function updateProfile(name) {
   if (error) return fail(error);
   const m = me(); if (m) m.name = name; if (state.profile) state.profile.name = name; notify();
 }
+
+// ---------- Subtareas rápidas (sin abrir el editor) ----------
+export function toggleSubtask(id, i, done) {
+  const t = taskById(id); if (!t || !t.subtasks[i]) return;
+  return updateTask(id, { subtasks: t.subtasks.map((x, k) => (k === i ? { ...x, done } : x)) });
+}
+export function addSubtask(id, text) {
+  const t = taskById(id); if (!t) return;
+  return updateTask(id, { subtasks: [...t.subtasks, { id: uid(), t: text, done: false }] });
+}
+
+// ---------- Onboarding ----------
+export const isInvited = () => { try { return !!localStorage.getItem('cadence.invited.' + state.wsId); } catch { return false; } };
+export function markInvited() { try { localStorage.setItem('cadence.invited.' + state.wsId, '1'); } catch { /* */ } notify(); }

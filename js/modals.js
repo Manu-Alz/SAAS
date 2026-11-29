@@ -1,7 +1,7 @@
 // Modales: tarea, proyecto, miembro, paleta de comandos.
-import { getState, me, member, project, taskById, STATUSES, PRIORITIES, ROLES, COLORS, uid, canWrite, isAdmin, createTask, updateTask, deleteTask, createProject, updateProject, deleteProject, setMemberRole, removeMember, regenInvite } from './store.js';
+import { getState, me, member, project, taskById, STATUSES, PRIORITIES, ROLES, COLORS, uid, canWrite, isAdmin, createTask, updateTask, deleteTask, createProject, updateProject, deleteProject, setMemberRole, removeMember, regenInvite, markInvited } from './store.js';
 import { esc, icon, avatar, openModal, closeModal, modalBody, confirmBox, toast, timeAgo, labelChip, copyText } from './util.js';
-import { swatches } from './views.js';
+import { swatches, dayEvents, evChip, filtered } from './views.js';
 
 const opt = (list, sel, nameKey = 'name') => list.map((o) => `<option value="${o.id}" ${o.id === sel ? 'selected' : ''}>${esc(o[nameKey])}</option>`).join('');
 
@@ -160,8 +160,8 @@ export function openInvite() {
     const b = e.target.closest('[data-x]'); if (!b) return;
     const x = b.dataset.x;
     if (x === 'close') closeModal(w);
-    else if (x === 'copy-link') copyText(link());
-    else if (x === 'copy-code') copyText(getState().inviteCode);
+    else if (x === 'copy-link') { copyText(link()); markInvited(); }
+    else if (x === 'copy-code') { copyText(getState().inviteCode); markInvited(); }
     else if (x === 'regen' && await confirmBox('El enlace actual dejará de funcionar para nuevas personas.', 'Generar nuevo')) { await regenInvite(); render(); toast('Enlace renovado'); }
   });
   render();
@@ -198,4 +198,24 @@ export function openPalette(go) {
   });
   ul.addEventListener('click', (e) => { const li = e.target.closest('li[data-n]'); if (li) run(+li.dataset.n); });
   paint(); input.focus();
+}
+
+// ---------------- DÍA DEL CALENDARIO ----------------
+export function openDay(key) {
+  const ev = dayEvents(key, filtered());
+  const title = new Date(key + 'T00:00').toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
+  const group = (k, label) => {
+    const items = ev.filter((e) => e.k === k);
+    return items.length ? `<div class="day-group"><div class="field-l">${label}</div><div class="day-list">${items.map(evChip).join('')}</div></div>` : '';
+  };
+  const w = openModal(`<div class="modal-pad"><div class="tm-head tight"><h3 class="cap">${esc(title)}</h3><button class="icon-btn" data-x="close" aria-label="Cerrar">${icon('x')}</button></div>
+    ${group('due', 'Vencen')}${group('created', 'Creadas')}${group('done', 'Completadas')}
+    ${ev.length ? '' : '<p class="muted">No hay nada para este día.</p>'}
+    ${canWrite() ? `<div class="modal-actions"><span></span><button class="btn primary" data-x="new">${icon('plus', 16)} Nueva tarea para este día</button></div>` : ''}</div>`);
+  w.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-x]');
+    if (b?.dataset.x === 'close') closeModal(w);
+    else if (b?.dataset.x === 'new') { closeModal(w); openTask(null, { due: key }); }
+    else if (e.target.closest('.ev')) { const id = e.target.closest('.ev').dataset.id; closeModal(w); openTask(id); }
+  });
 }

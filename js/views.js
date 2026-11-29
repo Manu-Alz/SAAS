@@ -1,8 +1,9 @@
 // Vistas: cada una devuelve HTML. La interacción se maneja en app.js (delegación de eventos).
-import { getState, me, member, project, STATUSES, PRIORITIES, COLORS, ROLES, roleName, isAdmin, canWrite } from './store.js';
+import { getState, isInvited, me, member, project, STATUSES, PRIORITIES, COLORS, ROLES, roleName, isAdmin, canWrite } from './store.js';
 import { esc, icon, avatar, labelChip, today, iso, addDays, diffDays, relDue, timeAgo, logo } from './util.js';
 
-export const F = { q: '', assignee: '', prio: '', sort: 'due', dir: 1, cal: new Date(new Date().getFullYear(), new Date().getMonth(), 1) };
+export const expanded = new Set();
+export const F = { q: '', assignee: '', prio: '', sort: 'due', dir: 1, calAnim: 0, show: { created: false, done: false }, cal: new Date(new Date().getFullYear(), new Date().getMonth(), 1) };
 
 const prioName = (id) => PRIORITIES.find((p) => p.id === id)?.name || id;
 const isOverdue = (t) => t.due && t.status !== 'done' && t.due < today();
@@ -57,8 +58,8 @@ export function dashboard() {
   // primeros pasos (desaparece cuando se completa)
   const steps = [
     [s.tasks.length > 0, 'Creá tu primera tarea', 'Empezá anotando algo pendiente.', 'new-task', 'Crear tarea'],
-    [s.members.length > 1, 'Invitá a tu equipo', 'Compartí el enlace de invitación.', 'invite', 'Invitar'],
-    [doneAll > 0, 'Completá una tarea', 'Tocá el círculo de una tarea para marcarla hecha.', 'new-task', 'Ver tareas'],
+    [s.members.length > 1 || isInvited(), 'Invitá a tu equipo', 'Copiá el enlace de invitación y compartilo.', 'invite', 'Invitar'],
+    [doneAll > 0, 'Completá una tarea', 'Tocá el círculo de una tarea para marcarla como hecha.', s.tasks.length ? 'go-board' : 'new-task', s.tasks.length ? 'Ir al tablero' : 'Crear tarea'],
   ];
   const doneSteps = steps.filter((x) => x[0]).length;
   const onboarding = doneSteps < steps.length && canWrite() ? `<section class="card onboard"><div class="card-h"><div><h3>Primeros pasos</h3><span class="muted sm">${doneSteps} de ${steps.length} completados</span></div><div class="meter slim ob-meter"><div style="width:${(doneSteps / steps.length) * 100}%"></div></div></div>
@@ -144,12 +145,17 @@ export function board(projectId = '') {
 
 function card(t) {
   const p = project(t.projectId), a = member(t.assignee);
-  const sd = t.subtasks.filter((x) => x.done).length;
-  return `<article class="tcard ${t.status === 'done' ? 'is-done' : ''}" draggable="${canWrite()}" data-id="${t.id}" data-action="open-task" tabindex="0">
+  const sd = t.subtasks.filter((x) => x.done).length, n = t.subtasks.length, open = expanded.has(t.id);
+  const subs = open ? `<div class="subs-mini" data-action="stop">
+      <ul>${t.subtasks.map((x, i) => `<li><label class="chk sm"><input type="checkbox" data-action="sub-check" data-id="${t.id}" data-i="${i}" ${x.done ? 'checked' : ''} ${canWrite() ? '' : 'disabled'}><span class="${x.done ? 'done' : ''}">${esc(x.t)}</span></label></li>`).join('')}</ul>
+      ${canWrite() ? `<input class="sub-add" data-subadd="${t.id}" placeholder="+ Agregar subtarea" autocomplete="off">` : ''}</div>` : '';
+  return `<article class="tcard ${t.status === 'done' ? 'is-done' : ''}" data-id="${t.id}" data-action="open-task" tabindex="0">
     <div class="tc-top"><span class="prio p-${t.priority}" title="${prioName(t.priority)}"></span><span class="tc-proj"><i class="dot" style="background:${p?.color}"></i>${esc(p?.name || '')}</span></div>
     <div class="tc-row">${canWrite() ? check(t) : ''}<div class="tc-title">${esc(t.title)}</div></div>
+    ${n ? `<div class="tc-progress"><div class="meter slim"><div style="width:${(sd / n) * 100}%"></div></div></div>` : ''}
     ${t.labels.length ? `<div class="labels">${t.labels.slice(0, 3).map(labelChip).join('')}</div>` : ''}
-    <div class="tc-foot"><div class="meta">${dueChip(t)}${t.subtasks.length ? `<span class="chip">${icon('subtask', 12)}${sd}/${t.subtasks.length}</span>` : ''}${t.comments.length ? `<span class="chip">${icon('msg', 12)}${t.comments.length}</span>` : ''}</div>${avatar(a, 24)}</div></article>`;
+    <div class="tc-foot"><div class="meta">${dueChip(t)}${n ? `<button class="chip chip-btn ${open ? 'on' : ''}" data-action="toggle-subs" data-id="${t.id}" title="Ver subtareas">${icon('subtask', 12)}${sd}/${n}</button>` : canWrite() ? `<button class="chip chip-btn ghost-chip" data-action="toggle-subs" data-id="${t.id}" title="Agregar subtareas">${icon('plus', 12)} Subtareas</button>` : ''}${t.comments.length ? `<span class="chip">${icon('msg', 12)}${t.comments.length}</span>` : ''}</div>${avatar(a, 24)}</div>
+    ${subs}</article>`;
 }
 
 // ================= LISTA =================
@@ -182,23 +188,46 @@ export function list() {
 }
 
 // ================= CALENDARIO =================
+export function dayEvents(key, tasks) {
+  const ev = [];
+  tasks.forEach((t) => { if (t.due === key) ev.push({ k: 'due', t }); });
+  if (F.show.created) tasks.forEach((t) => { if (t.createdAt && iso(new Date(t.createdAt)) === key) ev.push({ k: 'created', t }); });
+  if (F.show.done) tasks.forEach((t) => { if (t.completedAt && iso(new Date(t.completedAt)) === key) ev.push({ k: 'done', t }); });
+  return ev;
+}
+export const evChip = (e) => {
+  const t = e.t, c = project(t.projectId)?.color;
+  const cls = e.k === 'created' ? 'ev-created' : e.k === 'done' ? 'ev-done' : `${t.status === 'done' ? 'done' : ''} ${isOverdue(t) ? 'late' : ''}`;
+  const pre = e.k === 'created' ? '＋ ' : e.k === 'done' ? '✓ ' : '';
+  return `<button class="ev ${cls}" style="--c:${c}" data-action="open-task" data-id="${t.id}" title="${e.k === 'due' ? 'Vence' : e.k === 'created' ? 'Creada' : 'Completada'}: ${esc(t.title)}">${pre}${esc(t.title)}</button>`;
+};
 export function calendar() {
   const first = new Date(F.cal), y = first.getFullYear(), m = first.getMonth();
   const offset = (first.getDay() + 6) % 7;
   const start = new Date(y, m, 1 - offset);
   const tasks = filtered();
+  const prefix = `${y}-${String(m + 1).padStart(2, '0')}`;
+  const dueMonth = tasks.filter((t) => t.due.startsWith(prefix));
+  const lateMonth = dueMonth.filter(isOverdue).length;
+  const noDue = tasks.filter((t) => !t.due && t.status !== 'done').length;
   const cells = Array.from({ length: 42 }, (_, i) => {
     const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), key = iso(d);
-    const ts = tasks.filter((t) => t.due === key);
-    return `<div class="day ${d.getMonth() !== m ? 'out' : ''} ${key === today() ? 'today' : ''}" ${canWrite() ? `data-action="new-task-day" data-date="${key}"` : ''}>
-      <span class="day-n">${d.getDate()}</span>
-      ${ts.slice(0, 3).map((t) => `<button class="ev ${t.status === 'done' ? 'done' : ''} ${isOverdue(t) ? 'late' : ''}" style="--c:${project(t.projectId)?.color}" data-action="open-task" data-id="${t.id}">${esc(t.title)}</button>`).join('')}
-      ${ts.length > 3 ? `<span class="more">+${ts.length - 3} más</span>` : ''}</div>`;
+    const ev = dayEvents(key, tasks);
+    return `<div class="day ${d.getMonth() !== m ? 'out' : ''} ${key === today() ? 'today' : ''}" ${canWrite() ? `data-action="new-task-day" data-date="${key}" title="Crear tarea para este día"` : ''}>
+      <div class="day-top"><span class="day-n">${d.getDate()}</span>${canWrite() ? `<span class="day-add">${icon('plus', 12)}</span>` : ''}</div>
+      ${ev.slice(0, 3).map(evChip).join('')}
+      ${ev.length > 3 ? `<button class="more" data-action="day-more" data-date="${key}">+${ev.length - 3} más</button>` : ''}</div>`;
   }).join('');
   const title = first.toLocaleDateString('es', { month: 'long', year: 'numeric' });
-  return `${pageHead('Calendario', 'Fechas de vencimiento. Hacé clic en un día para crear una tarea.',
+  const sub = `${dueMonth.length} ${dueMonth.length === 1 ? 'vencimiento' : 'vencimientos'} este mes${lateMonth ? ` · <b class="bad-t">${lateMonth} vencidas</b>` : ''}${noDue ? ` · ${noDue} sin fecha` : ''}`;
+  const tog = (k, l) => `<button class="lg-toggle ${F.show[k] ? 'on' : ''}" data-action="cal-toggle" data-k="${k}" aria-pressed="${F.show[k]}">${l}</button>`;
+  return `${pageHead('Calendario', sub,
     `<div class="seg"><button class="icon-btn" data-action="cal-prev" aria-label="Mes anterior">${icon('chevL')}</button><button class="btn sm" data-action="cal-today">Hoy</button><button class="icon-btn" data-action="cal-next" aria-label="Mes siguiente">${icon('chevR')}</button></div>`)}
-  ${filterBar('', false)}
+  <div class="toolbar">
+    <label class="input-ic">${icon('search', 16)}<input id="f-q" data-filter="q" type="search" placeholder="Filtrar tareas…" value="${esc(F.q)}"></label>
+    <select data-filter="assignee" aria-label="Responsable"><option value="">Todo el equipo</option><option value="none" ${F.assignee === 'none' ? 'selected' : ''}>Sin asignar</option>${getState().members.map((mm) => `<option value="${mm.id}" ${F.assignee === mm.id ? 'selected' : ''}>${esc(mm.name)}</option>`).join('')}</select>
+    <div class="lg"><span class="lg-item"><i class="lg-due"></i>Vencimientos</span>${tog('created', 'Creadas')}${tog('done', 'Completadas')}</div>
+  </div>
   <div class="card cal"><div class="cal-title">${title}</div><div class="cal-head">${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map((d) => `<span>${d}</span>`).join('')}</div><div class="cal-grid">${cells}</div></div>`;
 }
 

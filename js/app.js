@@ -2,11 +2,11 @@ import * as S from './store.js';
 import { getState, me, project, taskById, canWrite } from './store.js';
 import { esc, icon, logo, avatar, toast, closeModal, confirmBox, openModal, today, diffDays, relDue } from './util.js';
 import * as V from './views.js';
-import { openTask, openProject, openMember, openInvite, openPalette } from './modals.js';
+import { openTask, openProject, openMember, openInvite, openPalette, openDay } from './modals.js';
 
 const $app = document.getElementById('app');
 let sidebarOpen = false, bellOpen = false, wsOpen = false;
-let authMode = 'login', authInfo = '', lastKey = '';
+let authMode = 'login', authInfo = '', lastKey = '', known = new Set(), pendingRender = false;
 
 const NAV = [
   ['dashboard', 'Dashboard', 'home'], ['board', 'Tablero', 'board'], ['list', 'Lista', 'list'],
@@ -90,6 +90,7 @@ function shell(main) {
         <button class="icon-btn" data-action="toggle-theme" aria-label="Cambiar tema">${icon(dark ? 'sun' : 'moon')}</button>
         <div class="bell-wrap"><button class="icon-btn" data-action="bell" aria-label="Notificaciones">${icon('bell')}${notes.length ? `<i class="badge">${notes.length}</i>` : ''}</button>
           ${bellOpen ? `<div class="pop"><div class="pop-h">Para vos</div>${notes.length ? notes.map((t) => `<button data-action="open-task" data-id="${t.id}"><span class="prio p-${t.priority}"></span><span class="grow">${esc(t.title)}</span><small class="${t.due < today() ? 'bad-t' : ''}">${relDue(t.due)}</small></button>`).join('') : '<p class="muted pad">Estás al día ✨</p>'}</div>` : ''}</div>
+        <button class="btn sm invite-btn" data-action="invite" title="Invitar personas al equipo">${icon('team', 16)}<span>Invitar</span></button>
         ${canWrite() ? `<button class="btn primary sm hide-sm" data-action="new-task">${icon('plus', 16)} Nueva</button>` : ''}
       </header>
       <main id="view" class="view">${main}</main>
@@ -97,10 +98,13 @@ function shell(main) {
 }
 
 function render() {
+  if (drag?.active) { pendingRender = true; return; }
+  pendingRender = false;
   const st = getState();
   // preservar foco y texto de campos "vivos" (filtros, añadir rápido) ante re-render por realtime
   const a = document.activeElement, id = a?.id, pos = a?.selectionStart;
-  const quick = [...document.querySelectorAll('[data-quick]')].map((i) => [i.dataset.quick, i.value, i === a]);
+  const keyOf = (el) => (el.dataset.quick ? 'q:' + el.dataset.quick : 's:' + el.dataset.subadd);
+  const quick = [...document.querySelectorAll('[data-quick],[data-subadd]')].map((i) => [keyOf(i), i.value, i === a]);
   const y = document.getElementById('view')?.scrollTop;
   const boardScroll = document.querySelector('.board')?.scrollLeft;
 
@@ -118,7 +122,15 @@ function render() {
   const v = document.getElementById('view');
   if (entering) { v.classList.add('enter'); countUp(v); }
   else { if (y) v.scrollTop = y; if (boardScroll) document.querySelector('.board').scrollLeft = boardScroll; }
-  quick.forEach(([sid, val, focused]) => { const el = document.querySelector(`[data-quick="${sid}"]`); if (el) { el.value = val; if (focused) { el.focus(); el.setSelectionRange(val.length, val.length); } } });
+  quick.forEach(([k, val, focused]) => {
+    const el = k[0] === 'q' ? document.querySelector(`[data-quick="${k.slice(2)}"]`) : document.querySelector(`[data-subadd="${k.slice(2)}"]`);
+    if (el) { el.value = val; if (focused) { el.focus(); el.setSelectionRange(val.length, val.length); } }
+  });
+  // tareas nuevas (propias o de compañeros) entran con animación
+  const ids = [...document.querySelectorAll('.tcard[data-id], tr[data-id]')].map((x) => x.dataset.id);
+  if (!entering && known.size) document.querySelectorAll('.tcard[data-id], tr[data-id]').forEach((x) => { if (!known.has(x.dataset.id)) x.classList.add('fresh'); });
+  known = new Set(ids);
+  if (V.F.calAnim) { document.querySelector('.cal-grid')?.classList.add(V.F.calAnim > 0 ? 'slide-next' : 'slide-prev'); V.F.calAnim = 0; }
   if (id) { const el = document.getElementById(id); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* */ } } }
 }
 
@@ -161,9 +173,16 @@ const actions = {
   'toggle-done': (d, el) => {
     const t = taskById(d.id); if (!t) return;
     el.classList.add('pop'); el.classList.toggle('on', t.status !== 'done');
+    if (t.status !== 'done') burst(el);
     setTimeout(() => S.updateTask(t.id, { status: t.status === 'done' ? 'todo' : 'done' }), 260);
   },
   'new-project': () => openProject(null),
+  stop: () => {},
+  'go-board': () => { location.hash = '#/board'; },
+  'toggle-subs': (d) => { const id = d.id; if (V.expanded.has(id)) V.expanded.delete(id); else V.expanded.add(id); render(); if (V.expanded.has(id)) document.querySelector(`[data-subadd="${id}"]`)?.focus(); },
+  'sub-check': (d, el) => { S.toggleSubtask(d.id, +d.i, el.checked); },
+  'day-more': (d) => openDay(d.date),
+  'cal-toggle': (d) => { V.F.show[d.k] = !V.F.show[d.k]; render(); },
   'edit-project': (d) => openProject(d.id),
   invite: () => openInvite(),
   'edit-member': (d) => openMember(d.id),
@@ -175,15 +194,15 @@ const actions = {
   'switch-ws': (d) => { wsOpen = false; if (d.id !== getState().wsId) S.selectWorkspace(d.id); else render(); },
   'new-ws': () => { wsOpen = false; render(); simpleForm('Crear otro equipo', 'Nombre del equipo', 'name', 'Crear', async (v) => { await S.createWorkspace(v); toast('Equipo creado'); }); },
   'join-ws': () => { wsOpen = false; render(); simpleForm('Unirme con código', 'Código de invitación', 'code', 'Unirme', async (v) => { await S.joinWorkspace(v); toast('¡Te uniste al equipo!'); }); },
-  'toggle-theme': () => S.setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'),
-  'set-theme': (d) => S.setTheme(d.theme),
+  'toggle-theme': (d, el) => themeTransition(el, () => S.setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')),
+  'set-theme': (d, el) => themeTransition(el, () => S.setTheme(d.theme)),
   'auth-mode': (d) => { authMode = d.mode; authInfo = ''; render(); },
   logout: async () => { await S.signOut(); },
   'clear-filters': () => { Object.assign(V.F, { q: '', assignee: '', prio: '' }); render(); },
   sort: (d) => { V.F.dir = V.F.sort === d.key ? -V.F.dir : 1; V.F.sort = d.key; render(); },
-  'cal-prev': () => { V.F.cal = new Date(V.F.cal.getFullYear(), V.F.cal.getMonth() - 1, 1); render(); },
-  'cal-next': () => { V.F.cal = new Date(V.F.cal.getFullYear(), V.F.cal.getMonth() + 1, 1); render(); },
-  'cal-today': () => { const n = new Date(); V.F.cal = new Date(n.getFullYear(), n.getMonth(), 1); render(); },
+  'cal-prev': () => { V.F.calAnim = -1; V.F.cal = new Date(V.F.cal.getFullYear(), V.F.cal.getMonth() - 1, 1); render(); },
+  'cal-next': () => { V.F.calAnim = 1; V.F.cal = new Date(V.F.cal.getFullYear(), V.F.cal.getMonth() + 1, 1); render(); },
+  'cal-today': () => { const n = new Date(); V.F.calAnim = n < V.F.cal ? -1 : 1; V.F.cal = new Date(n.getFullYear(), n.getMonth(), 1); render(); },
   export: () => {
     const s = getState();
     const data = { exportedAt: new Date().toISOString(), workspace: s.workspace, projects: s.projects, tasks: s.tasks, members: s.members.map(({ name, email, role }) => ({ name, email, role })) };
@@ -194,6 +213,31 @@ const actions = {
   'delete-ws': async () => { if (await confirmBox(`Se eliminará «${getState().workspace}» con todos sus proyectos y tareas. No se puede deshacer.`, 'Eliminar equipo')) { await S.deleteWorkspace(); toast('Equipo eliminado'); } },
   'leave-ws': async () => { if (await confirmBox('Dejarás de ver este equipo. Podés volver a entrar con un enlace de invitación.', 'Salir')) await S.removeMember(me().id); },
 };
+
+// Cambio de tema con revelado circular (View Transitions); si no hay soporte, cambia directo.
+function themeTransition(el, change) {
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!document.startViewTransition || reduced) { change(); return; }
+  const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  const t = document.startViewTransition(() => change());
+  t.ready.then(() => document.documentElement.animate(
+    { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+    { duration: 650, easing: 'cubic-bezier(.4,0,.2,1)', pseudoElement: '::view-transition-new(root)' })).catch(() => {});
+}
+
+// Pequeña explosión de partículas al completar una tarea.
+function burst(el) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const colors = ['#6366f1', '#10b981', '#f59e0b', '#ec4899', '#06b6d4'];
+  for (let i = 0; i < 12; i++) {
+    const p = document.createElement('i'), a = (i / 12) * Math.PI * 2 + Math.random() * 0.5, d = 28 + Math.random() * 26;
+    p.className = 'spark';
+    p.style.cssText = `left:${cx}px;top:${cy}px;background:${colors[i % colors.length]};--dx:${Math.cos(a) * d}px;--dy:${Math.sin(a) * d}px`;
+    document.body.appendChild(p); setTimeout(() => p.remove(), 700);
+  }
+}
 
 function simpleForm(title, label, name, cta, onSubmit) {
   const w = openModal(`<form class="modal-pad"><h3>${title}</h3><label>${label}<input name="${name}" required autocomplete="off"></label><p class="form-msg" data-msg></p>
@@ -221,8 +265,15 @@ document.addEventListener('click', (e) => {
 document.addEventListener('keydown', async (e) => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
   const ready = getState().phase === 'ready';
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && ready) { e.preventDefault(); if (!document.querySelector('.overlay')) openPalette(); return; }
-  if (e.key === 'Escape') { closeModal(); if (bellOpen || wsOpen) { bellOpen = wsOpen = false; render(); } return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && ready) { e.preventDefault(); if (!document.querySelector('.overlay:not(.out)')) openPalette(); return; }
+  if (e.key === 'Escape') {
+    if (drag?.active) { endDrag(true); return; }
+    closeModal(); if (bellOpen || wsOpen) { bellOpen = wsOpen = false; render(); } return;
+  }
+  if (e.target.matches('[data-subadd]') && e.key === 'Enter') {
+    e.preventDefault(); const v = e.target.value.trim(); if (!v) return;
+    e.target.value = ''; S.addSubtask(e.target.dataset.subadd, v); return;
+  }
   if (e.target.matches('[data-quick]') && e.key === 'Enter') {
     e.preventDefault();
     const title = e.target.value.trim(); if (!title) return;
@@ -234,7 +285,7 @@ document.addEventListener('keydown', async (e) => {
     return;
   }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.tcard,tr[data-action]') && !typing) { e.preventDefault(); openTask(e.target.dataset.id); return; }
-  if (e.key.toLowerCase() === 'n' && !typing && !e.ctrlKey && !e.metaKey && !document.querySelector('.overlay') && ready && canWrite()) { e.preventDefault(); actions['new-task']({}); }
+  if (e.key.toLowerCase() === 'n' && !typing && !e.ctrlKey && !e.metaKey && !document.querySelector('.overlay:not(.out)') && ready && canWrite()) { e.preventDefault(); actions['new-task']({}); }
 });
 
 document.addEventListener('input', (e) => { const k = e.target.dataset.filter; if (k) { V.F[k] = e.target.value; render(); } });
@@ -265,30 +316,91 @@ document.addEventListener('submit', async (e) => {
   if (btn && btn.isConnected) { btn.disabled = false; btn.classList.remove('loading'); btn.textContent = label; }
 });
 
-// ---------- Drag & drop del tablero ----------
-let dragId = null;
-document.addEventListener('dragstart', (e) => {
-  const c = e.target.closest?.('.tcard'); if (!c || !canWrite()) return;
-  dragId = c.dataset.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId);
-  requestAnimationFrame(() => c.classList.add('dragging'));
+// ---------- Arrastre del tablero (pointer events: mouse + touch) ----------
+let drag = null, suppressClick = false;
+const NO_DRAG = 'button,input,label,select,textarea,a,.subs-mini';
+
+document.addEventListener('pointerdown', (e) => {
+  if (e.button > 0 || !canWrite() || drag) return;
+  const card = e.target.closest('.tcard'); if (!card || e.target.closest(NO_DRAG)) return;
+  drag = { card, id: card.dataset.id, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, active: false, touch: e.pointerType === 'touch', from: card.closest('[data-drop]')?.dataset.drop };
+  if (drag.touch) drag.timer = setTimeout(() => { if (drag && !drag.active) beginDrag(); }, 300);
 });
-document.addEventListener('dragend', () => { dragId = null; document.querySelectorAll('.dragging,.over').forEach((x) => x.classList.remove('dragging', 'over')); });
-document.addEventListener('dragover', (e) => {
-  const body = e.target.closest?.('[data-drop]'); if (!body || !dragId) return;
-  e.preventDefault();
+document.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  drag.x = e.clientX; drag.y = e.clientY;
+  if (!drag.active) {
+    const dist = Math.hypot(drag.x - drag.sx, drag.y - drag.sy);
+    if (drag.touch) { if (dist > 10) { clearTimeout(drag.timer); drag = null; } }
+    else if (dist > 5) beginDrag();
+  } else moveGhost();
+});
+document.addEventListener('pointerup', () => { if (drag) endDrag(false); });
+document.addEventListener('pointercancel', () => { if (drag?.active) endDrag(true); else if (drag) { clearTimeout(drag.timer); drag = null; } });
+document.addEventListener('touchmove', (e) => { if (drag?.active) e.preventDefault(); }, { passive: false });
+document.addEventListener('contextmenu', (e) => { if (drag?.active) e.preventDefault(); });
+document.addEventListener('click', (e) => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+
+function beginDrag() {
+  const d = drag; d.active = true; clearTimeout(d.timer);
+  const r = d.card.getBoundingClientRect();
+  d.ox = d.sx - r.left; d.oy = d.sy - r.top;
+  d.ghost = d.card.cloneNode(true); d.ghost.classList.add('ghost'); d.ghost.removeAttribute('data-action');
+  d.ghost.style.cssText = `width:${r.width}px;left:0;top:0;transform:translate(${r.left}px,${r.top}px)`;
+  document.body.appendChild(d.ghost);
+  d.ph = document.createElement('div'); d.ph.className = 'drop-ph'; d.ph.style.height = r.height + 'px';
+  d.card.after(d.ph); d.card.classList.add('dragging');
+  document.body.classList.add('is-dragging');
+  if (navigator.vibrate && d.touch) navigator.vibrate(10);
+  getSelection()?.removeAllRanges();
+  d.raf = requestAnimationFrame(function loop() { if (!drag?.active) return; autoScroll(); moveGhost(); drag.raf = requestAnimationFrame(loop); });
+}
+
+function autoScroll() {
+  const d = drag, board = document.querySelector('.board');
+  if (board) { const br = board.getBoundingClientRect(); if (d.x < br.left + 70) board.scrollLeft -= 14; else if (d.x > br.right - 70) board.scrollLeft += 14; }
+  if (d.y < 90) scrollBy(0, -14); else if (d.y > innerHeight - 90) scrollBy(0, 14);
+}
+
+function moveGhost() {
+  const d = drag; if (!d?.ghost) return;
+  d.ghost.style.transform = `translate(${d.x - d.ox}px,${d.y - d.oy}px) rotate(2.5deg)`;
+  const el = document.elementFromPoint(d.x, d.y);
+  const body = el?.closest('[data-drop]') || el?.closest('.col')?.querySelector('[data-drop]');
   document.querySelectorAll('.over').forEach((x) => x !== body && x.classList.remove('over'));
+  if (!body) return;
   body.classList.add('over');
-});
-document.addEventListener('drop', (e) => {
-  const body = e.target.closest?.('[data-drop]'); if (!body || !dragId) return;
-  e.preventDefault();
-  const others = [...body.querySelectorAll('.tcard:not(.dragging)')];
-  const idx = others.findIndex((c) => e.clientY < c.getBoundingClientRect().top + c.offsetHeight / 2);
-  const ids = others.map((c) => c.dataset.id);
-  ids.splice(idx === -1 ? ids.length : idx, 0, dragId);
-  const id = dragId; dragId = null;
-  S.moveTask(id, body.dataset.drop, ids);
-});
+  const cards = [...body.querySelectorAll('.tcard:not(.dragging)')];
+  const ref = cards.find((c) => d.y < c.getBoundingClientRect().top + c.offsetHeight / 2) || null;
+  if (d.ph.parentElement !== body || d.ph.nextElementSibling !== ref) body.insertBefore(d.ph, ref);
+}
+
+function endDrag(cancel) {
+  const d = drag; clearTimeout(d.timer);
+  if (!d.active) { drag = null; return; }
+  cancelAnimationFrame(d.raf);
+  const body = d.ph.parentElement;
+  const ids = body ? [...body.children].filter((c) => c === d.ph || (c.matches('.tcard') && !c.classList.contains('dragging'))).map((c) => (c === d.ph ? d.id : c.dataset.id)) : [];
+  const status = body?.dataset.drop;
+  const target = d.ph.getBoundingClientRect();
+  suppressClick = true; setTimeout(() => { suppressClick = false; }, 60);
+  const finish = () => {
+    d.ghost.remove(); d.ph.remove(); d.card.classList.remove('dragging');
+    document.querySelectorAll('.over').forEach((x) => x.classList.remove('over'));
+    document.body.classList.remove('is-dragging');
+    drag = null;
+    if (!cancel && status) {
+      if (status === 'done' && d.from !== 'done') burst({ getBoundingClientRect: () => target });
+      S.moveTask(d.id, status, ids);
+    }
+    if (pendingRender) render();
+  };
+  // el fantasma "aterriza" en su lugar antes de confirmar
+  const to = cancel ? d.card.getBoundingClientRect() : target;
+  d.ghost.style.transition = 'transform .22s cubic-bezier(.2,.8,.2,1), opacity .22s';
+  d.ghost.style.transform = `translate(${to.left}px,${to.top}px)`;
+  setTimeout(finish, 220);
+}
 
 // ---------- Enlaces de invitación (#/join/CODE) ----------
 async function handleJoin() {
