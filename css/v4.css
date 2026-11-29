@@ -5,7 +5,8 @@
 .me-link .grow { min-width: 0; } .me-link b, .me-link small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me { padding: 2px; }
 
-.ws-dot.lg { width: 44px; height: 44px; border-radius: 12px; font-size: 18px; }
+.ws-dot, .ws-dot.lg { display: inline-flex; align-items: center; justify-content: center; line-height: 1; text-align: center; }
+.ws-dot.lg { width: 44px; height: 44px; border-radius: 12px; font-size: 18px; flex: none; }
 .ws-card { display: grid; gap: 4px; transition: transform .2s, box-shadow .2s, border-color .2s; }
 .ws-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); }
 .ws-card.cur { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
