@@ -1,27 +1,37 @@
 # Cadence
 
-Flujo de trabajo para equipos: tareas, tablero kanban, lista, calendario, dashboards, equipo y proyectos.
-App 100 % estática (HTML + CSS + JS modular, sin build) pensada para **GitHub Pages**.
+Flujo de trabajo para equipos: tareas, tablero kanban, lista, calendario, dashboards, equipos y proyectos.
+Frontend 100 % estático (HTML + CSS + JS modular, sin build) publicado en **GitHub Pages**, con backend en **Supabase**
+(Auth, Postgres con RLS, Realtime y Storage).
 
 ## Funciones
-- **Dashboard** con KPIs, tareas completadas por día, estado global, carga por persona, progreso por proyecto y actividad.
-- **Tablero kanban** con arrastrar y soltar, filtros y subtareas.
-- **Lista** ordenable, **Calendario** mensual (clic en un día para crear una tarea con esa fecha).
-- **Equipo** y **Proyectos** con métricas, notificaciones de vencimientos, modo claro/oscuro/sistema.
-- Paleta de comandos (`Ctrl/⌘ + K`), atajo `N` para nueva tarea, diseño responsive.
-- Exportar/importar respaldo JSON.
+- **Dashboard** con KPIs, gráficos, carga por persona, actividad y guía de primeros pasos.
+- **Tablero kanban** con arrastre (mouse y táctil), añadir rápido, subtareas en la tarjeta y filtro «Mis tareas».
+- **Lista** ordenable y **Calendario** con vencimientos, creadas y completadas.
+- **Equipos**: crear, unirse con enlace/código, cambiar entre equipos, renombrar, salir y eliminar (con contraseña).
+- **Perfil**: foto, nombre, color, cambio de contraseña y eliminación de cuenta.
+- Roles (admin, miembro, solo lectura), tiempo real entre usuarios, modo claro/oscuro, atajos (`Ctrl+K`, `N`, `?`).
 
-## Datos
-Todo se guarda en `localStorage` del navegador (sin backend, sin cuentas reales). Para multiusuario real habría que
-conectar un backend (p. ej. Supabase/Firebase) reemplazando `js/store.js`.
+## Estructura
+```
+index.html, 404.html
+css/        estilos (styles → v2 → v3 → v4)
+js/         app.js (UI y eventos) · store.js (datos/Supabase) · views.js · modals.js · util.js · config.js
+supabase/   migraciones SQL adicionales
+```
 
-## Publicar en GitHub Pages
-1. Subí estos archivos a la rama `main`.
-2. En el repo: **Settings → Pages → Build and deployment → Deploy from a branch → `main` / `(root)`**.
-3. Abrí `https://<usuario>.github.io/<repo>/`.
+## Backend (Supabase)
+- `js/config.js` guarda la URL y la clave **publicable** (segura de exponer; la protección real es RLS).
+- Esquema inicial: tablas `profiles`, `workspaces`, `workspace_members`, `projects`, `tasks`, `activity`, funciones
+  `create_workspace`, `join_workspace`, `regenerate_invite_code` y políticas RLS por equipo.
+- **`supabase/002_perfil_equipos.sql`**: foto de perfil (bucket `avatars`), protección del último admin y borrado de cuenta.
+  Hay que ejecutarlo una vez en *SQL Editor*.
+- En *Authentication → URL Configuration* poné la URL de Pages como *Site URL* y en *Redirect URLs*.
+- En *Authentication → Providers → Email* decidí si exigir confirmación de email (el correo gratuito de Supabase tiene
+  un límite bajo de envíos por hora; para producción configurá un SMTP propio).
+
+## Publicar
+*Settings → Pages → Deploy from a branch → `main` / `(root)`*.
 
 ## Desarrollo local
-```
-npx serve .
-```
-(los módulos ES requieren servir por HTTP, no abrir el archivo directo).
+Servir la carpeta por HTTP (los módulos ES no funcionan con `file://`), por ejemplo `npx serve .`

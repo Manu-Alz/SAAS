@@ -1,5 +1,5 @@
 // Modales: tarea, proyecto, miembro, paleta de comandos.
-import { getState, me, member, project, taskById, STATUSES, PRIORITIES, ROLES, COLORS, uid, canWrite, isAdmin, createTask, updateTask, deleteTask, createProject, updateProject, deleteProject, setMemberRole, removeMember, regenInvite, markInvited } from './store.js';
+import { getState, me, member, project, taskById, STATUSES, PRIORITIES, ROLES, COLORS, uid, canWrite, isAdmin, createTask, updateTask, deleteTask, createProject, updateProject, deleteProject, setMemberRole, removeMember, regenInvite, markInvited, reauth, deleteWorkspace, deleteAccount } from './store.js';
 import { esc, icon, avatar, openModal, closeModal, modalBody, confirmBox, toast, timeAgo, labelChip, copyText } from './util.js';
 import { swatches, dayEvents, evChip, filtered } from './views.js';
 
@@ -145,24 +145,25 @@ export function openMember(id) {
 }
 
 // ---------------- INVITAR ----------------
-export function openInvite() {
-  const link = () => `${location.origin}${location.pathname}#/join/${getState().inviteCode}`;
+export function openInvite(id) {
+  const ws = () => getState().workspaces.find((x) => x.id === (id || getState().wsId)) || { id: getState().wsId, name: getState().workspace, code: getState().inviteCode, role: getState().myRole };
+  const link = () => `${location.origin}${location.pathname}#/join/${ws().code}`;
   const w = openModal('');
   const root = modalBody(w);
   const render = () => {
-    root.innerHTML = `<div class="modal-pad"><div class="tm-head tight"><h3>Invitar a ${esc(getState().workspace)}</h3><button class="icon-btn" data-x="close" aria-label="Cerrar">${icon('x')}</button></div>
+    root.innerHTML = `<div class="modal-pad"><div class="tm-head tight"><h3>Invitar a ${esc(ws().name)}</h3><button class="icon-btn" data-x="close" aria-label="Cerrar">${icon('x')}</button></div>
       <p class="muted">Compartí este enlace. Quien lo abra, crea su cuenta (o inicia sesión) y entra directo al equipo.</p>
       <div class="copy-row"><input readonly value="${esc(link())}" aria-label="Enlace de invitación"><button class="btn primary" data-x="copy-link">${icon('check', 16)} Copiar</button></div>
-      <div class="muted sm">O compartí solo el código: <b class="code">${esc(getState().inviteCode)}</b> <button class="btn ghost sm" data-x="copy-code">Copiar</button></div>
-      ${isAdmin() ? `<div class="modal-actions"><button class="btn danger-ghost" data-x="regen">Generar enlace nuevo</button><span class="muted sm">El anterior dejará de funcionar.</span></div>` : ''}</div>`;
+      <div class="muted sm">O compartí solo el código: <b class="code">${esc(ws().code)}</b> <button class="btn ghost sm" data-x="copy-code">Copiar</button></div>
+      ${ws().role === 'admin' ? `<div class="modal-actions"><button class="btn danger-ghost" data-x="regen">Generar enlace nuevo</button><span class="muted sm">El anterior dejará de funcionar.</span></div>` : ''}</div>`;
   };
   root.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-x]'); if (!b) return;
     const x = b.dataset.x;
     if (x === 'close') closeModal(w);
-    else if (x === 'copy-link') { copyText(link()); markInvited(); }
-    else if (x === 'copy-code') { copyText(getState().inviteCode); markInvited(); }
-    else if (x === 'regen' && await confirmBox('El enlace actual dejará de funcionar para nuevas personas.', 'Generar nuevo')) { await regenInvite(); render(); toast('Enlace renovado'); }
+    else if (x === 'copy-link') { copyText(link()); markInvited(ws().id); }
+    else if (x === 'copy-code') { copyText(ws().code); markInvited(ws().id); }
+    else if (x === 'regen' && await confirmBox('El enlace actual dejará de funcionar para nuevas personas.', 'Generar nuevo')) { await regenInvite(ws().id); render(); toast('Enlace renovado'); }
   });
   render();
 }
@@ -170,7 +171,7 @@ export function openInvite() {
 // ---------------- PALETA DE COMANDOS ----------------
 export function openPalette(go) {
   const s = getState();
-  const nav = [['Dashboard', '#/dashboard', 'home'], ['Tablero', '#/board', 'board'], ['Lista de tareas', '#/list', 'list'], ['Calendario', '#/calendar', 'calendar'], ['Equipo', '#/team', 'team'], ['Proyectos', '#/projects', 'folder'], ['Ajustes', '#/settings', 'settings']]
+  const nav = [['Dashboard', '#/dashboard', 'home'], ['Tablero', '#/board', 'board'], ['Lista de tareas', '#/list', 'list'], ['Calendario', '#/calendar', 'calendar'], ['Equipo', '#/team', 'team'], ['Proyectos', '#/projects', 'folder'], ['Mis equipos', '#/teams', 'folder'], ['Mi perfil', '#/profile', 'team'], ['Ajustes', '#/settings', 'settings']]
     .map(([label, hash, ic]) => ({ label, hint: 'Ir a', ic, run: () => (location.hash = hash) }));
   const actions = [
     ...(canWrite() ? [
@@ -218,4 +219,49 @@ export function openDay(key) {
     else if (b?.dataset.x === 'new') { closeModal(w); openTask(null, { due: key }); }
     else if (e.target.closest('.ev')) { const id = e.target.closest('.ev').dataset.id; closeModal(w); openTask(id); }
   });
+}
+
+// ---------------- ACCIONES DESTRUCTIVAS (piden contraseña) ----------------
+function dangerModal({ title, text, phrase, cta, onConfirm }) {
+  const w = openModal(`<form class="modal-pad danger-modal"><div class="danger-ic">${icon('alert', 26)}</div><h3>${esc(title)}</h3>
+    <p class="muted">${text}</p>
+    <label>Escribí <b class="code">${esc(phrase)}</b> para confirmar<input name="phrase" autocomplete="off" placeholder="${esc(phrase)}"></label>
+    <label>Tu contraseña<input name="password" type="password" required autocomplete="current-password"></label>
+    <p class="form-msg" data-msg></p>
+    <div class="modal-actions"><span></span><div><button type="button" class="btn" data-x="close">Cancelar</button> <button class="btn danger" type="submit" disabled>${esc(cta)}</button></div></div></form>`);
+  const form = w.querySelector('form'), btn = form.querySelector('[type=submit]');
+  form.phrase.addEventListener('input', () => { btn.disabled = form.phrase.value.trim() !== phrase; });
+  w.querySelector('[data-x=close]').onclick = () => closeModal(w);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); if (form.phrase.value.trim() !== phrase) return;
+    btn.disabled = true; btn.classList.add('loading');
+    try { await reauth(form.password.value); await onConfirm(); closeModal(w); }
+    catch (err) { form.querySelector('[data-msg]').textContent = err.message || 'No se pudo completar la acción'; btn.disabled = false; btn.classList.remove('loading'); }
+  });
+  setTimeout(() => form.phrase.focus(), 30);
+}
+
+export function openDeleteWorkspace(id) {
+  const ws = getState().workspaces.find((x) => x.id === id); if (!ws) return;
+  dangerModal({
+    title: `Eliminar «${ws.name}»`, phrase: ws.name, cta: 'Eliminar equipo',
+    text: `Se borrarán <b>para siempre</b> todos los proyectos, tareas y comentarios, y ${ws.count === 1 ? 'vas a perder el acceso' : `las ${ws.count} personas perderán el acceso`}. No se puede deshacer.`,
+    onConfirm: async () => { await deleteWorkspace(id); toast('Equipo eliminado'); },
+  });
+}
+
+export function openDeleteAccount() {
+  dangerModal({
+    title: 'Eliminar mi cuenta', phrase: 'ELIMINAR', cta: 'Eliminar cuenta',
+    text: 'Tu cuenta y tu perfil se borrarán <b>para siempre</b>. Los equipos donde seas el único admin pasarán a otra persona, o se eliminarán si estás solo. No se puede deshacer.',
+    onConfirm: async () => { await deleteAccount(document.querySelector('.danger-modal [name=password]').value); toast('Cuenta eliminada'); },
+  });
+}
+
+// ---------------- ATAJOS ----------------
+export function openShortcuts() {
+  const rows = [['Ctrl', 'K', 'Buscar tareas o ir a cualquier sección'], ['N', '', 'Nueva tarea'], ['?', '', 'Mostrar esta ayuda'], ['Esc', '', 'Cerrar ventanas o cancelar un arrastre'], ['Enter', '', 'Crear la tarea escrita al pie de una columna'], ['Arrastrar', '', 'Mover tareas entre columnas (en celular: mantené pulsado)']];
+  const w = openModal(`<div class="modal-pad"><div class="tm-head tight"><h3>Atajos de teclado</h3><button class="icon-btn" data-x="close" aria-label="Cerrar">${icon('x')}</button></div>
+    <ul class="shortcuts">${rows.map(([a, b, d]) => `<li><span><kbd>${a}</kbd>${b ? ` <kbd>${b}</kbd>` : ''}</span><span class="muted">${d}</span></li>`).join('')}</ul></div>`);
+  w.addEventListener('click', (e) => { if (e.target.closest('[data-x=close]')) closeModal(w); });
 }

@@ -1,0 +1,35 @@
+/* v4 — equipos, perfil, fotos, acciones destructivas */
+.avatar.img { object-fit: cover; display: inline-block; }
+.me-link { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 4px; border-radius: 10px; transition: background .15s; }
+.me-link:hover, .me-link.on { background: var(--surface-2); }
+.me-link .grow { min-width: 0; } .me-link b, .me-link small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me { padding: 2px; }
+
+.ws-dot.lg { width: 44px; height: 44px; border-radius: 12px; font-size: 18px; }
+.ws-card { display: grid; gap: 4px; transition: transform .2s, box-shadow .2s, border-color .2s; }
+.ws-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); }
+.ws-card.cur { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
+.on-chip { background: var(--accent-soft); color: var(--accent); }
+.ws-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 10px; }
+.ws-danger { display: flex; gap: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
+.link-danger { border: 0; background: none; padding: 0; color: var(--muted); font-size: 12px; font-weight: 600; transition: color .15s; }
+.link-danger:hover { color: var(--bad); text-decoration: underline; }
+
+.profile-head { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
+.profile-head h2 { font-size: 22px; letter-spacing: -.02em; }
+.pf-avatar .avatar { box-shadow: 0 0 0 4px var(--surface), 0 0 0 6px var(--accent-soft), var(--shadow); transition: transform .25s; }
+.pf-avatar .avatar:hover { transform: scale(1.04) rotate(-2deg); }
+.pf-stats { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+.pf-actions { margin: 10px 0 6px; }
+.settings .form-grid .swatches { margin-top: 8px; }
+
+.danger-modal { text-align: left; }
+.danger-ic { width: 52px; height: 52px; border-radius: 50%; background: rgba(239,68,68,.12); color: var(--bad); display: grid; place-items: center; }
+.danger-modal .btn.danger:disabled { opacity: .45; }
+.shortcuts { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.shortcuts li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 4px; border-bottom: 1px solid var(--line); align-items: center; }
+.shortcuts li:last-child { border: 0; } .shortcuts li > span:first-child { white-space: nowrap; }
+.splash h2 { font-size: 20px; } .splash p { margin-top: -10px; }
+.splash { text-align: center; padding: 20px; }
+.view.enter .cards-grid > .ws-card { animation: rise .5s cubic-bezier(.2,.8,.2,1) both; }
+.view.enter .profile-head .avatar { animation: popIn .5s cubic-bezier(.2,.8,.2,1) .15s both; }

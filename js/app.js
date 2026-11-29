@@ -2,7 +2,7 @@ import * as S from './store.js';
 import { getState, me, project, taskById, canWrite } from './store.js';
 import { esc, icon, logo, avatar, toast, closeModal, confirmBox, openModal, today, diffDays, relDue } from './util.js';
 import * as V from './views.js';
-import { openTask, openProject, openMember, openInvite, openPalette, openDay } from './modals.js';
+import { openTask, openProject, openMember, openInvite, openPalette, openDay, openDeleteWorkspace, openDeleteAccount, openShortcuts } from './modals.js';
 
 const $app = document.getElementById('app');
 let sidebarOpen = false, bellOpen = false, wsOpen = false;
@@ -10,7 +10,7 @@ let authMode = 'login', authInfo = '', lastKey = '', known = new Set(), pendingR
 
 const NAV = [
   ['dashboard', 'Dashboard', 'home'], ['board', 'Tablero', 'board'], ['list', 'Lista', 'list'],
-  ['calendar', 'Calendario', 'calendar'], ['projects', 'Proyectos', 'folder'], ['team', 'Equipo', 'team'], ['settings', 'Ajustes', 'settings'],
+  ['calendar', 'Calendario', 'calendar'], ['projects', 'Proyectos', 'folder'], ['team', 'Equipo', 'team'], ['settings', 'Ajustes', 'settings'], ['teams', 'Mis equipos', 'folder'], ['profile', 'Perfil', 'team'],
 ];
 const route = () => {
   const [, name = 'dashboard', arg = ''] = location.hash.split('/');
@@ -57,6 +57,7 @@ function nowsScreen() {
     <button class="btn ghost" data-action="logout">Cerrar sesión</button></div></div></div>`;
 }
 
+const errorScreen = () => `<div class="splash">${logo(52)}<h2>No pudimos conectar</h2><p class="muted">Revisá tu conexión e intentá de nuevo.</p><button class="btn primary" data-action="retry">Reintentar</button></div>`;
 const splash = () => `<div class="splash">${logo(52)}<div class="splash-bar"><i></i></div></div>`;
 
 // ================= Shell =================
@@ -71,15 +72,15 @@ function shell(main) {
   const notes = notifications();
   const dark = document.documentElement.dataset.theme === 'dark';
   const wsMenu = wsOpen ? `<div class="pop ws-pop"><div class="pop-h">Tus equipos</div>${s.workspaces.map((w) => `<button data-action="switch-ws" data-id="${w.id}" class="${w.id === s.wsId ? 'cur' : ''}"><span class="ws-dot">${esc(w.name[0].toUpperCase())}</span><span class="grow ellipsis">${esc(w.name)}</span>${w.id === s.wsId ? icon('check', 14) : ''}</button>`).join('')}
-    <div class="pop-sep"></div><button data-action="new-ws">${icon('plus', 16)} Crear otro equipo</button><button data-action="join-ws">${icon('team', 16)} Unirme con código</button></div>` : '';
+    <div class="pop-sep"></div><button data-action="ws-manage">${icon('settings', 16)} Administrar equipos</button><button data-action="new-ws">${icon('plus', 16)} Crear otro equipo</button><button data-action="join-ws">${icon('team', 16)} Unirme con código</button></div>` : '';
   return `<div class="shell ${sidebarOpen ? 'nav-open' : ''}">
     <aside class="sidebar">
       <div class="ws-switch"><button class="ws-btn" data-action="ws-menu">${logo(30)}<div class="grow"><span>${esc(s.workspace)}</span><small>${esc(S.roleName(s.myRole))}</small></div>${icon('chevR', 14)}</button>${wsMenu}</div>
       <nav>${NAV.slice(0, 6).map(([id, l, ic]) => `<a href="#/${id}" class="${r.name === id ? 'on' : ''}">${icon(ic)}<span>${l}</span>${id === 'list' && open ? `<em>${open}</em>` : ''}</a>`).join('')}</nav>
       <div class="side-sec"><span>Proyectos</span>${canWrite() ? `<button class="icon-btn" data-action="new-project" aria-label="Nuevo proyecto">${icon('plus', 14)}</button>` : ''}</div>
       <nav class="proj-nav">${s.projects.map((p) => `<a href="#/board/${p.id}" class="${r.name === 'board' && r.arg === p.id ? 'on' : ''}"><i class="dot" style="background:${p.color}"></i><span>${esc(p.name)}</span></a>`).join('') || '<span class="muted sm side-empty">Sin proyectos todavía</span>'}</nav>
-      <div class="side-foot"><a href="#/settings" class="${r.name === 'settings' ? 'on' : ''}">${icon('settings')}<span>Ajustes</span></a>
-        <div class="me">${avatar(u, 34)}<div class="grow"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></div><button class="icon-btn" data-action="logout" aria-label="Cerrar sesión" title="Cerrar sesión">${icon('logout', 16)}</button></div></div>
+      <div class="side-foot"><a href="#/teams" class="${r.name === 'teams' ? 'on' : ''}">${icon('folder')}<span>Mis equipos</span></a><a href="#/settings" class="${r.name === 'settings' ? 'on' : ''}">${icon('settings')}<span>Ajustes</span></a>
+        <div class="me"><a href="#/profile" class="me-link ${r.name === 'profile' ? 'on' : ''}" title="Mi perfil">${avatar(u, 34)}<div class="grow"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></div></a><button class="icon-btn" data-action="logout" aria-label="Cerrar sesión" title="Cerrar sesión">${icon('logout', 16)}</button></div></div>
     </aside>
     <div class="scrim" data-action="nav-close"></div>
     <div class="content">
@@ -112,6 +113,7 @@ function render() {
   if (st.phase === 'anon') { $app.innerHTML = authScreen(); lastKey = ''; return; }
   if (st.phase === 'recovery') { $app.innerHTML = recoveryScreen(); return; }
   if (st.phase === 'nows') { $app.innerHTML = nowsScreen(); return; }
+  if (st.phase === 'error') { $app.innerHTML = errorScreen(); return; }
 
   const r = route();
   const key = `${st.wsId}|${r.name}|${r.arg}`;
@@ -210,8 +212,22 @@ const actions = {
     const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `cadence-${today()}.json` });
     a.click(); URL.revokeObjectURL(a.href); toast('Respaldo descargado');
   },
-  'delete-ws': async () => { if (await confirmBox(`Se eliminará «${getState().workspace}» con todos sus proyectos y tareas. No se puede deshacer.`, 'Eliminar equipo')) { await S.deleteWorkspace(); toast('Equipo eliminado'); } },
-  'leave-ws': async () => { if (await confirmBox('Dejarás de ver este equipo. Podés volver a entrar con un enlace de invitación.', 'Salir')) await S.removeMember(me().id); },
+  'ws-manage': () => { wsOpen = false; location.hash = '#/teams'; render(); },
+  'ws-open': (d) => { if (d.id === getState().wsId) location.hash = '#/dashboard'; else { S.selectWorkspace(d.id); location.hash = '#/dashboard'; } },
+  'ws-invite': (d) => openInvite(d.id),
+  'ws-rename': (d) => { const w = getState().workspaces.find((x) => x.id === d.id); simpleForm('Renombrar equipo', 'Nombre del equipo', 'name', 'Guardar', async (v) => { await S.renameWorkspace(v, d.id); toast('Equipo renombrado'); }, w?.name); },
+  'ws-leave': async (d) => {
+    const w = getState().workspaces.find((x) => x.id === d.id);
+    if (!(await confirmBox(`Vas a salir de «${w?.name}» y dejarás de ver sus proyectos y tareas. Para volver necesitarás un nuevo enlace de invitación.`, 'Salir del equipo'))) return;
+    try { await S.leaveWorkspace(d.id); toast('Saliste del equipo'); } catch (e) { toast(e.message, 'err'); }
+  },
+  'ws-delete': (d) => openDeleteWorkspace(d.id),
+  'avatar-pick': () => document.getElementById('avatar-file')?.click(),
+  'avatar-remove': async () => { try { await S.removeAvatar(); toast('Foto eliminada'); } catch (e) { toast(e.message, 'err'); } },
+  'delete-account': () => openDeleteAccount(),
+  shortcuts: () => openShortcuts(),
+  retry: () => S.retry(),
+  'my-tasks': () => { V.F.assignee = V.F.assignee === me().id ? '' : me().id; render(); },
 };
 
 // Cambio de tema con revelado circular (View Transitions); si no hay soporte, cambia directo.
@@ -239,8 +255,8 @@ function burst(el) {
   }
 }
 
-function simpleForm(title, label, name, cta, onSubmit) {
-  const w = openModal(`<form class="modal-pad"><h3>${title}</h3><label>${label}<input name="${name}" required autocomplete="off"></label><p class="form-msg" data-msg></p>
+function simpleForm(title, label, name, cta, onSubmit, value = '') {
+  const w = openModal(`<form class="modal-pad"><h3>${title}</h3><label>${label}<input name="${name}" required autocomplete="off" value="${esc(value)}"></label><p class="form-msg" data-msg></p>
     <div class="modal-actions"><span></span><div><button type="button" class="btn" data-x="close">Cancelar</button> <button class="btn primary" type="submit">${cta}</button></div></div></form>`);
   w.querySelector('[data-x=close]').onclick = () => closeModal(w);
   w.addEventListener('submit', async (e) => {
@@ -270,11 +286,11 @@ document.addEventListener('keydown', async (e) => {
     if (drag?.active) { endDrag(true); return; }
     closeModal(); if (bellOpen || wsOpen) { bellOpen = wsOpen = false; render(); } return;
   }
-  if (e.target.matches('[data-subadd]') && e.key === 'Enter') {
+  if (e.target.matches?.('[data-subadd]') && e.key === 'Enter') {
     e.preventDefault(); const v = e.target.value.trim(); if (!v) return;
     e.target.value = ''; S.addSubtask(e.target.dataset.subadd, v); return;
   }
-  if (e.target.matches('[data-quick]') && e.key === 'Enter') {
+  if (e.target.matches?.('[data-quick]') && e.key === 'Enter') {
     e.preventDefault();
     const title = e.target.value.trim(); if (!title) return;
     const status = e.target.dataset.quick, r = route(), s = getState();
@@ -284,13 +300,20 @@ document.addEventListener('keydown', async (e) => {
     S.createTask({ title, status, projectId: pid, assignee: me().id });
     return;
   }
-  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.tcard,tr[data-action]') && !typing) { e.preventDefault(); openTask(e.target.dataset.id); return; }
+  if (e.key === '?' && !typing && ready && !document.querySelector('.overlay:not(.out)')) { e.preventDefault(); openShortcuts(); return; }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.tcard,tr[data-action]') && !typing) { e.preventDefault(); openTask(e.target.dataset.id); return; }
   if (e.key.toLowerCase() === 'n' && !typing && !e.ctrlKey && !e.metaKey && !document.querySelector('.overlay:not(.out)') && ready && canWrite()) { e.preventDefault(); actions['new-task']({}); }
 });
 
 document.addEventListener('input', (e) => { const k = e.target.dataset.filter; if (k) { V.F[k] = e.target.value; render(); } });
-document.addEventListener('change', (e) => {
-  if (e.target.matches('[data-route-project]')) location.hash = '#/board' + (e.target.value ? '/' + e.target.value : '');
+document.addEventListener('change', async (e) => {
+  if (e.target.id === 'avatar-file') {
+    const file = e.target.files[0]; if (!file) return;
+    toast('Subiendo foto…');
+    try { await S.uploadAvatar(file); toast('Foto actualizada'); } catch (err) { toast(err.message, 'err'); }
+    e.target.value = ''; return;
+  }
+  if (e.target.matches?.('[data-route-project]')) location.hash = '#/board' + (e.target.value ? '/' + e.target.value : '');
   else if (e.target.dataset.filter) { V.F[e.target.dataset.filter] = e.target.value; render(); }
 });
 
@@ -310,8 +333,11 @@ document.addEventListener('submit', async (e) => {
     else if (kind === 'recovery') { await S.setNewPassword(f.password); toast('Contraseña actualizada'); }
     else if (kind === 'newws') await S.createWorkspace(f.name.trim());
     else if (kind === 'joinws') await S.joinWorkspace(f.code.trim());
-    else if (kind === 'profile') { await S.updateProfile(f.name.trim()); toast('Perfil actualizado'); }
-    else if (kind === 'workspace') { await S.renameWorkspace(f.workspace.trim()); toast('Equipo actualizado'); }
+    else if (kind === 'profile') { await S.updateProfile({ name: f.name.trim(), color: f.color }); toast('Perfil actualizado'); }
+    else if (kind === 'password') {
+      if (f.next !== f.again) throw new Error('Las contraseñas nuevas no coinciden.');
+      await S.changePassword(f.current, f.next); e.target.reset(); toast('Contraseña actualizada');
+    }
   } catch (err) { say(authError(err)); }
   if (btn && btn.isConnected) { btn.disabled = false; btn.classList.remove('loading'); btn.textContent = label; }
 });
@@ -415,6 +441,9 @@ async function handleJoin() {
     if (st.phase === 'anon') { authMode = 'signup'; render(); }
   }
 }
+
+window.addEventListener('offline', () => toast('Sin conexión: los cambios podrían no guardarse', 'err'));
+window.addEventListener('online', () => toast('Conexión restablecida'));
 
 // ---------- Init ----------
 applyTheme();

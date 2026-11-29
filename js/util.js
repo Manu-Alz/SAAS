@@ -65,7 +65,7 @@ export const logo = (s = 28) =>
 
 export const initials = (n = '?') => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 export const avatar = (m, size = 28) => m
-  ? `<span class="avatar" title="${esc(m.name)}" style="--s:${size}px;background:${m.color}">${esc(initials(m.name))}</span>`
+  ? (m.avatar ? `<img class="avatar img" title="${esc(m.name)}" alt="${esc(m.name)}" src="${esc(m.avatar)}" style="--s:${size}px;background:${m.color}" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'avatar',style:this.style.cssText,textContent:this.alt.split(' ').map(w=>w[0]).slice(0,2).join('').toUpperCase()}))">` : `<span class="avatar" title="${esc(m.name)}" style="--s:${size}px;background:${m.color}">${esc(initials(m.name))}</span>`)
   : `<span class="avatar noone" title="Sin asignar" style="--s:${size}px">?</span>`;
 
 const LABEL_COLORS = ['#6366f1', '#ec4899', '#10b981', '#f59e0b', '#06b6d4', '#8b5cf6', '#ef4444', '#3b82f6'];
@@ -118,4 +118,22 @@ export function confirmBox(message, okLabel = 'Eliminar') {
 export async function copyText(text) {
   try { await navigator.clipboard.writeText(text); toast('Copiado al portapapeles'); }
   catch { toast('No se pudo copiar', 'err'); }
+}
+
+// Recorta al centro y reduce una imagen a un cuadrado JPEG (foto de perfil).
+export function avatarBlob(file, size = 256) {
+  return new Promise((resolve, reject) => {
+    if (!/^image\//.test(file.type)) return reject(new Error('El archivo debe ser una imagen.'));
+    if (file.size > 10 * 1024 * 1024) return reject(new Error('La imagen es demasiado grande (máx. 10 MB).'));
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const side = Math.min(img.width, img.height), c = document.createElement('canvas');
+      c.width = c.height = size;
+      c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
+      URL.revokeObjectURL(url);
+      c.toBlob((b) => (b ? resolve(b) : reject(new Error('No se pudo procesar la imagen.'))), 'image/jpeg', 0.88);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('No se pudo leer la imagen.')); };
+    img.src = url;
+  });
 }

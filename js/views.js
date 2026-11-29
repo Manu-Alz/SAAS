@@ -24,6 +24,7 @@ function filterBar(projectId, withProject) {
   return `<div class="toolbar">
     <label class="input-ic">${icon('search', 16)}<input id="f-q" data-filter="q" type="search" placeholder="Filtrar tareas…" value="${esc(F.q)}"></label>
     ${withProject ? `<select data-route-project aria-label="Proyecto"><option value="">Todos los proyectos</option>${s.projects.map((p) => `<option value="${p.id}" ${p.id === projectId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
+    <button class="lg-toggle ${F.assignee === me().id ? 'on' : ''}" data-action="my-tasks" aria-pressed="${F.assignee === me().id}">Mis tareas</button>
     <select data-filter="assignee" aria-label="Responsable"><option value="">Todo el equipo</option><option value="none" ${F.assignee === 'none' ? 'selected' : ''}>Sin asignar</option>${s.members.map((m) => `<option value="${m.id}" ${F.assignee === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
     <select data-filter="prio" aria-label="Prioridad"><option value="">Cualquier prioridad</option>${PRIORITIES.map((p) => `<option value="${p.id}" ${F.prio === p.id ? 'selected' : ''}>${p.name}</option>`).join('')}</select>
     ${active ? `<button class="btn ghost sm" data-action="clear-filters">${icon('x', 14)} Limpiar</button>` : ''}
@@ -266,27 +267,66 @@ export function projects() {
   ${s.projects.length ? `<div class="cards-grid">${cards}</div>` : emptyState('folder', 'Sin proyectos', 'Creá tu primer proyecto para empezar.')}`;
 }
 
-// ================= AJUSTES =================
-export function settings() {
+// ================= MIS EQUIPOS =================
+export function teams() {
+  const s = getState();
+  const cards = s.workspaces.map((w) => {
+    const cur = w.id === s.wsId, admin = w.role === 'admin';
+    return `<div class="card ws-card ${cur ? 'cur' : ''}">
+      <div class="m-top"><span class="ws-dot lg">${esc(w.name[0].toUpperCase())}</span><div class="grow"><b class="ellipsis">${esc(w.name)}</b><div class="muted sm">${w.count} ${w.count === 1 ? 'persona' : 'personas'}</div></div>${cur ? '<span class="chip on-chip">Actual</span>' : ''}</div>
+      <div class="m-role"><span class="status-pill" style="--c:${admin ? '#6366f1' : w.role === 'viewer' ? '#94a3b8' : '#10b981'}">${roleName(w.role)}</span></div>
+      <div class="ws-actions"><button class="btn sm ${cur ? '' : 'primary'}" data-action="ws-open" data-id="${w.id}">${cur ? 'Ir al dashboard' : 'Abrir'}</button><button class="btn sm" data-action="ws-invite" data-id="${w.id}">${icon('team', 14)} Invitar</button>${admin ? `<button class="btn ghost sm" data-action="ws-rename" data-id="${w.id}">${icon('edit', 14)} Renombrar</button>` : ''}</div>
+      <div class="ws-danger"><button class="link-danger" data-action="ws-leave" data-id="${w.id}">Salir del equipo</button>${admin ? `<button class="link-danger" data-action="ws-delete" data-id="${w.id}">Eliminar equipo</button>` : ''}</div></div>`;
+  }).join('');
+  return `${pageHead('Mis equipos', 'Los espacios de trabajo a los que pertenecés', `<button class="btn" data-action="join-ws">${icon('team', 16)} Unirme con código</button><button class="btn primary" data-action="new-ws">${icon('plus', 16)} Crear equipo</button>`)}
+  <div class="cards-grid">${cards}</div>`;
+}
+
+// ================= PERFIL =================
+export function profile() {
   const s = getState(), u = me();
-  const th = (id, l, ic) => `<button class="theme-opt ${s.theme === id ? 'on' : ''}" data-action="set-theme" data-theme="${id}">${icon(ic, 18)}<span>${l}</span></button>`;
-  return `${pageHead('Ajustes', 'Personalizá tu cuenta y tu equipo')}
+  const mine = s.tasks.filter((t) => t.assignee === u.id), done = mine.filter((t) => t.status === 'done').length;
+  return `${pageHead('Perfil', 'Tu cuenta personal en Cadence')}
   <div class="settings">
-  <section class="card"><h3>Tu perfil</h3>
+  <section class="card profile-head">
+    <div class="pf-avatar">${avatar(u, 96)}</div>
+    <div class="grow"><h2>${esc(u.name)}</h2><div class="muted">${esc(u.email)}</div>
+      <div class="pf-stats"><span class="chip">${s.workspaces.length} ${s.workspaces.length === 1 ? 'equipo' : 'equipos'}</span><span class="chip">${mine.length - done} abiertas</span><span class="chip">${done} completadas</span></div>
+      <div class="row-actions pf-actions"><button class="btn primary sm" data-action="avatar-pick">${icon('upload', 14)} ${u.avatar ? 'Cambiar foto' : 'Subir foto'}</button>${u.avatar ? '<button class="btn sm" data-action="avatar-remove">Quitar foto</button>' : ''}</div>
+      <p class="muted sm">JPG, PNG o WebP. Se recorta en cuadrado automáticamente.</p>
+      <input type="file" id="avatar-file" accept="image/jpeg,image/png,image/webp" hidden></div>
+  </section>
+  <section class="card"><h3>Datos personales</h3>
     <form data-form="profile" class="form-grid">
       <label>Nombre<input name="name" value="${esc(u.name)}" required maxlength="60"></label>
       <label>Email<input value="${esc(u.email)}" disabled></label>
-      <div class="span2"><button class="btn primary" type="submit">Guardar</button></div></form></section>
-  <section class="card"><h3>Equipo</h3>
-    <form data-form="workspace" class="form-grid">
-      <label class="span2">Nombre del equipo<input name="workspace" value="${esc(s.workspace)}" required maxlength="80" ${isAdmin() ? '' : 'disabled'}></label>
-      ${isAdmin() ? '<div class="span2"><button class="btn primary" type="submit">Guardar</button></div>' : '<p class="muted sm span2">Solo los admins pueden cambiar esto.</p>'}</form></section>
+      <div class="span2"><label>Color del avatar <span class="muted">(se usa cuando no hay foto)</span></label><div class="swatches">${swatches(u.color)}</div></div>
+      <p class="form-msg span2" data-msg></p>
+      <div class="span2"><button class="btn primary" type="submit">Guardar cambios</button></div></form></section>
+  <section class="card"><h3>Contraseña</h3>
+    <form data-form="password" class="form-grid">
+      <label class="span2">Contraseña actual<input name="current" type="password" required autocomplete="current-password"></label>
+      <label>Nueva contraseña<input name="next" type="password" required minlength="6" autocomplete="new-password"></label>
+      <label>Repetir nueva contraseña<input name="again" type="password" required minlength="6" autocomplete="new-password"></label>
+      <p class="form-msg span2" data-msg></p>
+      <div class="span2"><button class="btn primary" type="submit">Cambiar contraseña</button></div></form></section>
+  <section class="card"><h3>Sesión</h3><p class="muted">Cerrá sesión en este dispositivo.</p><button class="btn" data-action="logout">${icon('logout', 16)} Cerrar sesión</button></section>
+  <section class="card danger-zone"><h3>Eliminar cuenta</h3><p class="muted">Se elimina tu cuenta y tu perfil de forma permanente. Si sos el único admin de un equipo con más personas, el admin pasa a otra persona; los equipos donde estás solo se eliminan.</p><button class="btn danger" data-action="delete-account">Eliminar mi cuenta</button></section>
+  </div>`;
+}
+
+// ================= AJUSTES =================
+export function settings() {
+  const s = getState();
+  const th = (id, l, ic) => `<button class="theme-opt ${s.theme === id ? 'on' : ''}" data-action="set-theme" data-theme="${id}">${icon(ic, 18)}<span>${l}</span></button>`;
+  return `${pageHead('Ajustes', 'Preferencias de la aplicación')}
+  <div class="settings">
   <section class="card"><h3>Apariencia</h3><div class="theme-row">${th('light', 'Claro', 'sun')}${th('dark', 'Oscuro', 'moon')}${th('system', 'Sistema', 'settings')}</div></section>
-  <section class="card"><h3>Datos</h3><p class="muted">Descargá una copia de las tareas y proyectos de este equipo.</p>
+  <section class="card"><h3>Cuenta y equipos</h3><p class="muted">Gestioná tu foto, contraseña y los equipos a los que pertenecés.</p>
+    <div class="row-actions"><a class="btn" href="#/profile">${icon('team', 16)} Mi perfil</a><a class="btn" href="#/teams">${icon('folder', 16)} Mis equipos</a></div></section>
+  <section class="card"><h3>Atajos de teclado</h3><p class="muted">Trabajá más rápido sin tocar el mouse.</p><button class="btn" data-action="shortcuts"><kbd>?</kbd> Ver atajos</button></section>
+  <section class="card"><h3>Datos del equipo</h3><p class="muted">Descargá una copia de las tareas y proyectos de <b>${esc(s.workspace)}</b>.</p>
     <div class="row-actions"><button class="btn" data-action="export">${icon('download', 16)} Exportar JSON</button></div></section>
-  <section class="card danger-zone"><h3>Zona de peligro</h3>
-    ${isAdmin() ? `<p class="muted">Eliminar el equipo borra para siempre todos sus proyectos y tareas.</p><button class="btn danger" data-action="delete-ws">Eliminar equipo</button>`
-    : `<p class="muted">Dejarás de ver los proyectos y tareas de este equipo.</p><button class="btn danger" data-action="leave-ws">Salir del equipo</button>`}</section>
   </div>`;
 }
 

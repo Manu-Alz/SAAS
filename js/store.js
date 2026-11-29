@@ -1,7 +1,7 @@
 // Estado en memoria + capa de datos Supabase (auth, RLS, realtime). Actualizaciones optimistas.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
-import { toast } from './util.js';
+import { toast, avatarBlob } from './util.js';
 
 export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
 
@@ -21,7 +21,7 @@ export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random(
 
 const subs = new Set();
 const state = {
-  phase: 'boot', // boot | anon | recovery | loading | nows | ready
+  phase: 'boot', // boot | anon | recovery | loading | nows | ready | error
   user: null, profile: null, workspaces: [], wsId: null, workspace: '', inviteCode: '', myRole: 'member',
   members: [], projects: [], tasks: [], activity: [],
   theme: (() => { try { return localStorage.getItem('cadence.theme') || 'system'; } catch { return 'system'; } })(),
@@ -34,7 +34,7 @@ const notify = () => subs.forEach((f) => f());
 const setPhase = (p) => { state.phase = p; notify(); };
 
 export const me = () => state.members.find((m) => m.id === state.user?.id)
-  || (state.user ? { id: state.user.id, name: state.profile?.name || state.user.email, email: state.user.email, color: state.profile?.color || COLORS[0], role: state.myRole } : null);
+  || (state.user ? { id: state.user.id, name: state.profile?.name || state.user.email, email: state.user.email, color: state.profile?.color || COLORS[0], avatar: state.profile?.avatar_url || '', role: state.myRole } : null);
 export const member = (id) => state.members.find((m) => m.id === id) || null;
 export const project = (id) => state.projects.find((p) => p.id === id) || null;
 export const taskById = (id) => state.tasks.find((t) => t.id === id) || null;
@@ -93,7 +93,14 @@ function clearData() {
   Object.assign(state, { user: null, profile: null, workspaces: [], wsId: null, workspace: '', inviteCode: '', members: [], projects: [], tasks: [], activity: [] });
 }
 
+export const retry = () => (state.user ? bootUser(state.user) : init());
+
 async function bootUser(user) {
+  try { await bootUserInner(user); }
+  catch (e) { console.error(e); setPhase('error'); }
+}
+
+async function bootUserInner(user) {
   state.user = user; setPhase('loading');
   const { data: prof } = await sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
   state.profile = prof;
@@ -129,7 +136,9 @@ export async function setNewPassword(password) {
 async function loadWorkspaces() {
   const { data, error } = await sb.from('workspace_members').select('role, workspaces(id, name, invite_code)').eq('user_id', state.user.id);
   if (error) { console.error(error); toast('No se pudieron cargar tus equipos', 'err'); return; }
-  state.workspaces = data.filter((r) => r.workspaces).map((r) => ({ id: r.workspaces.id, name: r.workspaces.name, code: r.workspaces.invite_code, role: r.role }));
+  const { data: all } = await sb.from('workspace_members').select('workspace_id');
+  const count = {}; (all || []).forEach((r) => { count[r.workspace_id] = (count[r.workspace_id] || 0) + 1; });
+  state.workspaces = data.filter((r) => r.workspaces).map((r) => ({ id: r.workspaces.id, name: r.workspaces.name, code: r.workspaces.invite_code, role: r.role, count: count[r.workspaces.id] || 1 }));
 }
 
 export async function selectWorkspace(id) {
@@ -157,7 +166,7 @@ async function loadWorkspaceData(id, silent = false) {
   state.activity = (a.data || []).map(rowToActivity);
   state.members = (m.data || []).map((x) => {
     const pr = (profs || []).find((y) => y.id === x.user_id) || {};
-    return { id: x.user_id, role: x.role, name: pr.name || pr.email || 'Usuario', email: pr.email || '', color: pr.color || COLORS[0] };
+    return { id: x.user_id, role: x.role, name: pr.name || pr.email || 'Usuario', email: pr.email || '', color: pr.color || COLORS[0], avatar: pr.avatar_url || '' };
   });
   state.myRole = state.members.find((x) => x.id === state.user.id)?.role || state.myRole;
   if (silent) notify();
@@ -202,20 +211,36 @@ export async function joinWorkspace(code, quiet = false) {
   if (!quiet) { await loadWorkspaces(); await selectWorkspace(data); }
   else localStorage.setItem('cadence.ws', data);
 }
-export async function renameWorkspace(name) {
-  const { error } = await sb.from('workspaces').update({ name }).eq('id', state.wsId);
+export async function renameWorkspace(name, id = state.wsId) {
+  const { error } = await sb.from('workspaces').update({ name }).eq('id', id);
   if (error) return fail(error);
-  state.workspace = name; const w = state.workspaces.find((x) => x.id === state.wsId); if (w) w.name = name; notify();
+  const w = state.workspaces.find((x) => x.id === id); if (w) w.name = name;
+  if (id === state.wsId) state.workspace = name;
+  notify();
 }
-export async function deleteWorkspace() {
-  const { error } = await sb.from('workspaces').delete().eq('id', state.wsId);
-  if (error) return fail(error, 'No se pudo eliminar el equipo');
-  localStorage.removeItem('cadence.ws'); await bootUser(state.user);
+// Vuelve a verificar la contraseña del usuario (operaciones sensibles).
+export async function reauth(password) {
+  const { error } = await sb.auth.signInWithPassword({ email: state.user.email, password });
+  if (error) throw new Error('Contraseña incorrecta');
 }
-export async function regenInvite() {
-  const { data, error } = await sb.rpc('regenerate_invite_code', { p_ws: state.wsId });
+export async function deleteWorkspace(id = state.wsId) {
+  const { error } = await sb.from('workspaces').delete().eq('id', id);
+  if (error) throw error;
+  if (id === state.wsId) { localStorage.removeItem('cadence.ws'); await bootUser(state.user); }
+  else { await loadWorkspaces(); notify(); }
+}
+export async function leaveWorkspace(id = state.wsId) {
+  const { error } = await sb.from('workspace_members').delete().eq('workspace_id', id).eq('user_id', state.user.id);
+  if (error) throw new Error(error.message.includes('last_admin') ? 'Sos el único admin de este equipo. Nombrá a otra persona como admin antes de salir, o eliminá el equipo.' : error.message);
+  if (id === state.wsId) { localStorage.removeItem('cadence.ws'); await bootUser(state.user); }
+  else { await loadWorkspaces(); notify(); }
+}
+export async function regenInvite(id = state.wsId) {
+  const { data, error } = await sb.rpc('regenerate_invite_code', { p_ws: id });
   if (error) return fail(error);
-  state.inviteCode = data; const w = state.workspaces.find((x) => x.id === state.wsId); if (w) w.code = data; notify();
+  const w = state.workspaces.find((x) => x.id === id); if (w) w.code = data;
+  if (id === state.wsId) state.inviteCode = data;
+  notify();
 }
 
 // ---------- Actividad ----------
@@ -307,21 +332,48 @@ export async function setMemberRole(userId, role) {
   const m = member(userId); if (!m) return;
   m.role = role; notify();
   const { error } = await sb.from('workspace_members').update({ role }).eq('workspace_id', state.wsId).eq('user_id', userId);
-  if (error) return fail(error);
+  if (error) { if (error.message.includes('last_admin')) toast('El equipo necesita al menos un admin', 'err'); return fail(error, 'No se pudo cambiar el rol'); }
 }
 export async function removeMember(userId) {
   if (userId !== state.user.id) await sb.from('tasks').update({ assignee: null }).eq('workspace_id', state.wsId).eq('assignee', userId);
   const { error } = await sb.from('workspace_members').delete().eq('workspace_id', state.wsId).eq('user_id', userId);
-  if (error) return fail(error);
+  if (error) return error.message.includes('last_admin') ? toast('No se puede quitar al único admin', 'err') : fail(error);
   if (userId === state.user.id) { localStorage.removeItem('cadence.ws'); await bootUser(state.user); return; }
   state.members = state.members.filter((m) => m.id !== userId);
   state.tasks.forEach((t) => { if (t.assignee === userId) t.assignee = null; });
   notify();
 }
-export async function updateProfile(name) {
-  const { error } = await sb.from('profiles').update({ name }).eq('id', state.user.id);
-  if (error) return fail(error);
-  const m = me(); if (m) m.name = name; if (state.profile) state.profile.name = name; notify();
+export async function updateProfile(patch) {
+  const { error } = await sb.from('profiles').update(patch).eq('id', state.user.id);
+  if (error) throw error;
+  Object.assign(state.profile || (state.profile = {}), patch);
+  const m = state.members.find((x) => x.id === state.user.id);
+  if (m) { if (patch.name) m.name = patch.name; if (patch.color) m.color = patch.color; if ('avatar_url' in patch) m.avatar = patch.avatar_url || ''; }
+  notify();
+}
+export async function uploadAvatar(file) {
+  const blob = await avatarBlob(file, 256);
+  const path = `${state.user.id}/avatar.jpg`;
+  const { error } = await sb.storage.from('avatars').upload(path, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '3600' });
+  if (error) throw new Error(/bucket|not found/i.test(error.message) ? 'El almacenamiento de fotos todavía no está configurado.' : error.message);
+  const { data } = sb.storage.from('avatars').getPublicUrl(path);
+  await updateProfile({ avatar_url: `${data.publicUrl}?v=${Date.now()}` });
+}
+export async function removeAvatar() {
+  await sb.storage.from('avatars').remove([`${state.user.id}/avatar.jpg`]);
+  await updateProfile({ avatar_url: null });
+}
+export async function changePassword(current, next) {
+  await reauth(current);
+  const { error } = await sb.auth.updateUser({ password: next });
+  if (error) throw error;
+}
+export async function deleteAccount(password) {
+  await reauth(password);
+  await sb.storage.from('avatars').remove([`${state.user.id}/avatar.jpg`]);
+  const { error } = await sb.rpc('delete_my_account');
+  if (error) throw new Error(error.message.includes('function') ? 'Falta aplicar la migración de la base de datos.' : error.message);
+  await sb.auth.signOut();
 }
 
 // ---------- Subtareas rápidas (sin abrir el editor) ----------
@@ -336,4 +388,4 @@ export function addSubtask(id, text) {
 
 // ---------- Onboarding ----------
 export const isInvited = () => { try { return !!localStorage.getItem('cadence.invited.' + state.wsId); } catch { return false; } };
-export function markInvited() { try { localStorage.setItem('cadence.invited.' + state.wsId, '1'); } catch { /* */ } notify(); }
+export function markInvited(id = state.wsId) { try { localStorage.setItem('cadence.invited.' + id, '1'); } catch { /* */ } notify(); }
