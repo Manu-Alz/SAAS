@@ -20,7 +20,8 @@ const route = () => {
 // ================= Pantallas de acceso =================
 const heroHtml = () => `<div class="auth-hero"><div class="brand">${logo(36)}<span>Cadence</span></div>
   <h2>El ritmo de tu equipo,<br>en un solo lugar.</h2>
-  <ul>${['Tableros kanban con arrastrar y soltar', 'Dashboards con métricas en vivo', 'Equipos en tiempo real', 'Calendario, proyectos y mucho más'].map((t, i) => `<li style="--i:${i}">${icon('check', 16)}${t}</li>`).join('')}</ul></div>`;
+  <ul>${['Tableros kanban con arrastrar y soltar', 'Dashboards con métricas en vivo', 'Equipos en tiempo real', 'Calendario, proyectos y mucho más'].map((t, i) => `<li style="--i:${i}">${icon('check', 16)}${t}</li>`)  .join('')}</ul>
+  <button class="watch-btn" type="button" data-action="watch-video"><span class="play"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span>Ver el video <small>40 s</small></button></div>`;
 
 function authScreen() {
   const invited = !!sessionStorage.getItem('cadence.join');
@@ -169,6 +170,11 @@ const authError = (e) => {
 };
 
 const actions = {
+  'watch-video'() {
+    const w = openModal(`<div class="video-modal"><button class="video-x" type="button"  aria-label="Cerrar">×</button><iframe src="promo.html?embed=1" title="Video de Cadence" allow="fullscreen" allowfullscreen></iframe></div>`, { wide: true });
+    w.classList.add('video');
+    w.querySelector('.video-x').onclick = () => closeModal(w);
+  },
   'open-task': (d) => { bellOpen = false; openTask(d.id); },
   'new-task': (d) => { if (needProject()) openTask(null, { status: d.status || undefined, projectId: d.project || (route().name === 'board' ? route().arg : '') || undefined }); },
   'new-task-day': (d) => { if (needProject()) openTask(null, { due: d.date }); },

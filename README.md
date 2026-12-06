@@ -10,6 +10,7 @@ Frontend 100 % estático (HTML + CSS + JS modular, sin build) publicado en **Git
 - **Lista** ordenable y **Calendario** con vencimientos, creadas y completadas.
 - **Equipos**: crear, unirse con enlace/código, cambiar entre equipos, renombrar, salir y eliminar (con contraseña).
 - **Perfil**: foto, nombre, color, cambio de contraseña y eliminación de cuenta.
+- **Video promocional** (`promo.html`, animación de 40 s en HTML) con botón «Ver el video» en la portada.
 - Roles (admin, miembro, solo lectura), tiempo real entre usuarios, modo claro/oscuro, atajos (`Ctrl+K`, `N`, `?`).
 
 ## Estructura
