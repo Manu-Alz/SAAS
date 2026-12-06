@@ -34,15 +34,3 @@
 .splash { text-align: center; padding: 20px; }
 .view.enter .cards-grid > .ws-card { animation: rise .5s cubic-bezier(.2,.8,.2,1) both; }
 .view.enter .profile-head .avatar { animation: popIn .5s cubic-bezier(.2,.8,.2,1) .15s both; }
-
-/* video promocional */
-.watch-btn { margin-top: 26px; display: inline-flex; align-items: center; gap: 10px; border: 1px solid rgba(255,255,255,.28); background: rgba(255,255,255,.12); color: #fff; font: inherit; font-weight: 650; padding: 8px 16px 8px 8px; border-radius: 99px; cursor: pointer; backdrop-filter: blur(6px); transition: transform .2s, background .2s; }
-.watch-btn:hover { background: rgba(255,255,255,.22); transform: translateY(-2px); }
-.watch-btn .play { width: 30px; height: 30px; border-radius: 50%; background: #fff; color: #6366f1; display: grid; place-items: center; padding-left: 2px; animation: pulseRing 2.2s infinite; }
-.watch-btn small { opacity: .7; font-weight: 500; }
-@keyframes pulseRing { 0% { box-shadow: 0 0 0 0 rgba(255,255,255,.55); } 70%, 100% { box-shadow: 0 0 0 12px rgba(255,255,255,0); } }
-.overlay.video .modal { width: min(1000px, 100%); background: #070a16; border: 0; overflow: hidden; position: relative; }
-.video-modal { position: relative; aspect-ratio: 16 / 9; }
-.video-modal iframe { width: 100%; height: 100%; border: 0; display: block; }
-.video-x { position: absolute; top: 10px; right: 10px; z-index: 5; width: 34px; height: 34px; border-radius: 50%; border: 0; background: rgba(0,0,0,.5); color: #fff; font-size: 22px; line-height: 1; cursor: pointer; }
-.video-x:hover { background: rgba(0,0,0,.75); }
